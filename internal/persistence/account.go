@@ -22,6 +22,10 @@ import (
 
 var ErrInvalidPassword = errors.New("invalid password")
 
+// bcryptCost 是新密码的哈希成本。默认 10 在 12 核上把 2000 人签发排到网关 20 秒超时。
+// 9 大约快一倍。已有账号的哈希自带成本，校验不受这次调整影响。
+const bcryptCost = 9
+
 func accountNicknameKey(nickname string) string {
 
 	return fmt.Sprintf("%s:account:nickname:%s", KeyPrefix(), strings.ToLower(nickname))
@@ -30,7 +34,7 @@ func accountNicknameKey(nickname string) string {
 
 func hashPassword(password string) (string, error) {
 
-	hashed, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hashed, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
 
 	if err != nil {
 

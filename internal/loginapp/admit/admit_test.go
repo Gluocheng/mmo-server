@@ -2,28 +2,29 @@ package admit
 
 import "testing"
 
-func TestAcquireSpillsThenBusy(t *testing.T) {
+func TestAcquireSpreadsThenBusy(t *testing.T) {
 	g := New(2)
-	for i := 0; i < int(QueueLimit); i++ {
+	got := map[int]int{}
+	for i := 0; i < 4; i++ {
 		id, ok := g.AcquireFrom(0)
-		if !ok || id != 0 {
-			t.Fatalf("fill 0: i=%d id=%d ok=%v", i, id, ok)
+		if !ok {
+			t.Fatalf("acquire %d", i)
 		}
+		got[id]++
 	}
-	id, ok := g.AcquireFrom(0)
-	if !ok || id != 1 {
-		t.Fatalf("spill: id=%d ok=%v", id, ok)
+	if got[0] == 0 || got[1] == 0 {
+		t.Fatalf("not spread: %v", got)
 	}
-	for i := 0; i < int(QueueLimit)-1; i++ {
-		if _, ok := g.AcquireFrom(1); !ok {
-			t.Fatalf("fill 1 at %d", i)
+	for {
+		if _, ok := g.AcquireFrom(0); !ok {
+			break
 		}
 	}
 	if _, ok := g.AcquireFrom(0); ok {
 		t.Fatal("expected busy")
 	}
 	g.Release(0)
-	id, ok = g.AcquireFrom(0)
+	id, ok := g.AcquireFrom(0)
 	if !ok || id != 0 {
 		t.Fatalf("after release: id=%d ok=%v", id, ok)
 	}

@@ -15,6 +15,7 @@ func TestEquipAttrRejectsUnsettledStat(t *testing.T) {
 	rules := map[string]StatRule{
 		"parry":     {AllowPercent: true},
 		"dodge":     {AllowPercent: true, Settle: true},
+		"hit":       {AllowPercent: true, Settle: true},
 		"crit_rate": {AllowPercent: true, Settle: true},
 	}
 	if _, err := LoadEquipAttrsFromJSONFile(path, rules); err == nil {
@@ -27,6 +28,14 @@ func TestEquipAttrRejectsUnsettledStat(t *testing.T) {
 	rows, err := LoadEquipAttrsFromJSONFile(path, rules)
 	if err != nil || len(rows) != 1 || rows[0].Value != 2000 {
 		t.Fatalf("dodge rows=%v err=%v", rows, err)
+	}
+	body = []byte(`[{"id":1,"item_id":2006,"stat":"hit","mode":"percent","value":1}]`)
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = LoadEquipAttrsFromJSONFile(path, rules)
+	if err != nil || len(rows) != 1 || rows[0].Value != 1 {
+		t.Fatalf("hit rows=%v err=%v", rows, err)
 	}
 	body = []byte(`[{"id":1,"item_id":2001,"stat":"crit_rate","mode":"percent","value":10}]`)
 	if err := os.WriteFile(path, body, 0o644); err != nil {

@@ -22,6 +22,9 @@ func autoMigrateModels(db *gorm.DB) error {
 	); err != nil {
 		return err
 	}
+	if err := backfillActiveNames(db); err != nil {
+		return err
+	}
 	if err := initializePlayerIDSequence(db); err != nil {
 		return err
 	}
@@ -32,6 +35,14 @@ func autoMigrateModels(db *gorm.DB) error {
 		return err
 	}
 	return migrateInventorySlots(db)
+}
+
+// backfillActiveNames 给已有的未删除角色补上 active_name。已删除的行保持空。
+func backfillActiveNames(db *gorm.DB) error {
+	if !db.Migrator().HasColumn(&model.Player{}, "active_name") {
+		return nil
+	}
+	return db.Exec("UPDATE players SET active_name = name WHERE deleted_at IS NULL AND active_name IS NULL").Error
 }
 
 // autoMigrateConfig 在配置库上建 cfg_*。玩家库不调用。

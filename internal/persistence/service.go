@@ -34,7 +34,7 @@ func LoginOrCreateAccountContext(parent context.Context, nickname, password stri
 		}
 	}
 
-	// 哈希在事务外算。bcrypt 一次约 57ms，放事务里会一直占着 MySQL 连接。
+	// 哈希在事务外算，避免 bcrypt 占着 MySQL 连接。
 	// 账号若已存在，这份哈希会被事务内的校验分支丢弃，属于可接受的浪费。
 	passwordHash, err := hashPassword(password)
 	if err != nil {
@@ -64,7 +64,8 @@ func CreatePlayerForUIDContext(parent context.Context, uid int64, name string) (
 		return nil, false, nil
 	}
 
-	ctx, cancel := opContext(parent)
+	// 创角要在连接池上插入。2000 人同时创角时，2 秒操作时限会在队尾被掐掉。
+	ctx, cancel := burstContext(parent)
 	defer cancel()
 
 	// 先领号再进创角事务。领号单独提交，创角事务不再占着序列行锁。

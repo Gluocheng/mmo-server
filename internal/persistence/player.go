@@ -82,7 +82,7 @@ func GetPlayerByPlayerIDContext(parent context.Context, uid, playerID int64) (*p
 		return nil, false, nil
 	}
 
-	ctx, cancel := opContext(parent)
+	ctx, cancel := burstContext(parent)
 	defer cancel()
 
 	var p model.Player
@@ -123,10 +123,10 @@ func createPlayerInTx(ctx context.Context, uid int64, name string, playerID int6
 		return nil, false, ErrPlayerLimitExceeded
 	}
 
-	// 全服未删除角色名唯一。
+	// 全服未删除角色名唯一。active_name 有唯一索引，已删除的行这一列为空。
 	var dup model.Player
 	dupErr := DBFromContext(ctx).WithContext(ctx).
-		Where("name = ? AND deleted_at IS NULL", name).
+		Where("active_name = ?", name).
 		First(&dup).Error
 	if dupErr == nil {
 		return nil, false, ErrPlayerNameTaken
@@ -142,12 +142,17 @@ func createPlayerInTx(ctx context.Context, uid int64, name string, playerID int6
 		}
 	}
 
+	active := name
 	p := model.Player{
-		PlayerID: playerID,
-		UID:      uid,
-		Name:     name,
+		PlayerID:   playerID,
+		UID:        uid,
+		Name:       name,
+		ActiveName: &active,
 	}
 	if err := DBFromContext(ctx).WithContext(ctx).Create(&p).Error; err != nil {
+		if isDuplicateEntry(err) {
+			return nil, false, ErrPlayerNameTaken
+		}
 		return nil, false, err
 	}
 	return playerInfoFromModel(p), true, nil
@@ -176,5 +181,19 @@ func deletePlayerInTx(ctx context.Context, uid, playerID int64) error {
 	now := time.Now()
 	return DBFromContext(ctx).WithContext(ctx).
 		Model(&p).
-		Update("deleted_at", now).Error
+		Updates(map[string]any{
+			"deleted_at":  now,
+			"active_name": nil,
+		}).Error
+}
+
+// isDuplicateEntry 判断插入是否撞上未删除角色名的唯一索引。
+func isDuplicateEntry(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "Duplicate entry") ||
+		strings.Contains(msg, "UNIQUE constraint failed") ||
+		strings.Contains(msg, "Error 1062")
 }

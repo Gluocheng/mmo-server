@@ -2,14 +2,15 @@ package admit
 
 import "sync/atomic"
 
-// QueueLimit 每个密码工人同时占住的名额，含正在算哈希的那一条。
-// 16 工人 × 64 = 1024/节点，两个登录节点合计 2048，能一次吃下 2000 人同时签发。
-// 名额只是排队上限，不是并发数：真正同时算哈希的仍只有工人数个。
+// QueueLimit 每个密码工人邮箱里最多排多少条签发，含正在算哈希的那一条。
+// 名额只包住哈希和写账号。限流、封禁和发 token 在名额外面。
+// 真正同时算哈希的只有工人数个，所以新请求要轮流分到各个工人，不能先把一个工人塞满。
 const QueueLimit int32 = 64
 
 // Gate 按工人计数。满了的工人不再接收，调用方改试下一个。
 type Gate struct {
 	pending []atomic.Int32
+	seq     atomic.Uint32
 }
 
 // New 建立 n 个工人的计数。n 小于 1 时按 1 个。
@@ -28,7 +29,7 @@ func (g *Gate) Len() int {
 	return len(g.pending)
 }
 
-// AcquireFrom 从 start 起轮询，占住第一个未满的工人。都满时 ok 为 false。
+// AcquireFrom 轮流分给各个工人。start 只在轮询冲突时错开起点。都满时 ok 为 false。
 func (g *Gate) AcquireFrom(start int) (id int, ok bool) {
 	if g == nil || len(g.pending) == 0 {
 		return 0, false
@@ -37,9 +38,9 @@ func (g *Gate) AcquireFrom(start int) (id int, ok bool) {
 	if start < 0 {
 		start = 0
 	}
-	start %= n
+	begin := int(g.seq.Add(1)-1) + start
 	for i := 0; i < n; i++ {
-		id = (start + i) % n
+		id = (begin + i) % n
 		for {
 			cur := g.pending[id].Load()
 			if cur >= QueueLimit {

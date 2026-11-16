@@ -47,6 +47,7 @@ message CombatSnapshot {
   int32 damage_reduction = 12 [json_name = "damageReduction"];
   int32 lifesteal = 13 [json_name = "lifesteal"];
   int32 dodge_rate = 14 [json_name = "dodgeRate"];
+  int32 hit_rate = 15 [json_name = "hitRate"];
 }
 
 // CombatBuffChange 这一拍某个单位的 Buff 变化。
@@ -71,6 +72,7 @@ message CombatStat {
   int32 damage_reduction = 10 [json_name = "damageReduction"];
   int32 lifesteal = 11 [json_name = "lifesteal"];
   int32 dodge_rate = 12 [json_name = "dodgeRate"];
+  int32 hit_rate = 13 [json_name = "hitRate"];
 }
 
 // CombatSelf 合包截断时单独留下的自己的生命、属性和 Buff。
@@ -87,6 +89,7 @@ message CombatSelf {
   int32 damage_reduction = 10 [json_name = "damageReduction"];
   int32 lifesteal = 11 [json_name = "lifesteal"];
   int32 dodge_rate = 12 [json_name = "dodgeRate"];
+  int32 hit_rate = 13 [json_name = "hitRate"];
 }
 
 // CombatGone 离开视野。客户端丢掉该 uid 的生命和 Buff。

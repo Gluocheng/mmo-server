@@ -54,6 +54,7 @@ type StatChange struct {
 	DamageReduction int32 // 最终受伤减免
 	Lifesteal       int32 // 最终吸血
 	DodgeRate       int32 // 最终躲闪率，万分比
+	HitRate         int32 // 最终命中率，万分比
 }
 
 // SelfView 是截断时单独保留的观众自己的战斗外观。
@@ -69,6 +70,7 @@ type SelfView struct {
 	DamageReduction int32      // 最终受伤减免
 	Lifesteal       int32      // 最终吸血
 	DodgeRate       int32      // 最终躲闪率，万分比
+	HitRate         int32      // 最终命中率，万分比
 	Buffs           []BuffView // 自己身上的全部 Buff
 }
 
@@ -143,6 +145,8 @@ type unit struct {
 	lifesteal         int32       // 最终吸血，0 到 100
 	dodge             int32       // 最终躲闪率，万分比，0 到 10000
 	eqDodge           int32       // 穿着提供的躲闪率万分比
+	hit               int32       // 最终命中率，万分比，0 到 10000
+	eqHit             int32       // 穿着提供的命中率万分比
 	baseMaxHP         int32       // 进场或刷出时拷下的生命上限
 	baseAttack        int32       // 进场或刷出时拷下的攻击
 	baseDefense       int32       // 进场或刷出时拷下的防御
@@ -209,6 +213,7 @@ type appearance struct {
 	damageReduction int32
 	lifesteal       int32
 	dodge           int32
+	hit             int32
 	buffs           map[int32]BuffView
 }
 
@@ -928,8 +933,8 @@ func selfOf(u *unit) *SelfView {
 		HP: u.hp, MaxHP: u.maxHP, Attack: u.attack, Defense: u.defense,
 		CritRate: u.critRate, CritDamage: u.critDamage, Penetrate: u.penetrate,
 		DamageBonus: u.damageBonus, DamageReduction: u.damageReduction, Lifesteal: u.lifesteal,
-		DodgeRate: u.dodge,
-		Buffs:     buffViews(u),
+		DodgeRate: u.dodge, HitRate: u.hit,
+		Buffs: buffViews(u),
 	}
 }
 
@@ -980,7 +985,7 @@ func collectDiffs() (buffs []BuffChange, stats []StatChange) {
 		if prev.maxHP != u.maxHP || prev.attack != u.attack || prev.defense != u.defense ||
 			prev.critRate != u.critRate || prev.critDamage != u.critDamage || prev.penetrate != u.penetrate ||
 			prev.damageBonus != u.damageBonus || prev.damageReduction != u.damageReduction || prev.lifesteal != u.lifesteal ||
-			prev.dodge != u.dodge {
+			prev.dodge != u.dodge || prev.hit != u.hit {
 			stats = append(stats, statChangeOf(uid, u))
 		}
 	}
@@ -1010,7 +1015,7 @@ func commitAppearance(uid int64) {
 		maxHP: u.maxHP, attack: u.attack, defense: u.defense,
 		critRate: u.critRate, critDamage: u.critDamage, penetrate: u.penetrate,
 		damageBonus: u.damageBonus, damageReduction: u.damageReduction, lifesteal: u.lifesteal,
-		dodge: u.dodge,
+		dodge: u.dodge, hit: u.hit,
 		buffs: buffs,
 	}
 }
@@ -1020,7 +1025,7 @@ func statChangeOf(uid int64, u *unit) StatChange {
 		UID: uid, HP: u.hp, MaxHP: u.maxHP, Attack: u.attack, Defense: u.defense,
 		CritRate: u.critRate, CritDamage: u.critDamage, Penetrate: u.penetrate,
 		DamageBonus: u.damageBonus, DamageReduction: u.damageReduction, Lifesteal: u.lifesteal,
-		DodgeRate: u.dodge,
+		DodgeRate: u.dodge, HitRate: u.hit,
 	}
 }
 

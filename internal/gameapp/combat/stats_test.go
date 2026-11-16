@@ -262,6 +262,14 @@ func setDodge(uid int64, rate int32) {
 	refreshAttrs(u, nowFn())
 }
 
+func setHit(uid int64, rate int32) {
+	mu.Lock()
+	defer mu.Unlock()
+	u := units[uid]
+	u.eqHit = rate
+	refreshAttrs(u, nowFn())
+}
+
 func TestNoDodgeMatchesOldDamage(t *testing.T) {
 	seedAttr(t)
 	join(t, 93001, 0)
@@ -354,6 +362,49 @@ func TestAoeDodgeStillAppliesDot(t *testing.T) {
 	dot, ok := buffHit(frames, 93301, 93302, false)
 	if !ok || dot.Dodge || dot.Amount != 4 || dot.BuffID != 1 {
 		t.Fatalf("dot %+v", dot)
+	}
+}
+
+func TestHitCancelsDodgeWithoutUsingRoll(t *testing.T) {
+	seedAttr(t)
+	join(t, 93401, 0)
+	join(t, 93402, 0)
+	setDodge(93402, 10000)
+	setHit(93401, 10000)
+	SetDodgeRollsForTest(true)
+	if c := Cast(93401, 1, 93402); c != code.OK {
+		t.Fatal(c)
+	}
+	frames := Tick()
+	hit, ok := damageHit(frames, 93401, 93402)
+	if !ok || hit.Dodge || hit.Amount != 10 {
+		t.Fatalf("cancelled %+v", hit)
+	}
+	setHit(93401, 0)
+	SetClockForTest(1000)
+	if c := Cast(93401, 1, 93402); c != code.OK {
+		t.Fatal(c)
+	}
+	frames = Tick()
+	hit, ok = damageHit(frames, 93401, 93402)
+	if !ok || !hit.Dodge || hit.Amount != 0 {
+		t.Fatalf("saved roll %+v", hit)
+	}
+}
+
+func TestExtraHitDoesNotChangeDamage(t *testing.T) {
+	seedAttr(t)
+	join(t, 93501, 0)
+	join(t, 93502, 0)
+	setDodge(93502, 2000)
+	setHit(93501, 2200)
+	if c := Cast(93501, 1, 93502); c != code.OK {
+		t.Fatal(c)
+	}
+	frames := Tick()
+	hit, ok := damageHit(frames, 93501, 93502)
+	if !ok || hit.Dodge || hit.Crit || hit.Amount != 10 {
+		t.Fatalf("extra %+v", hit)
 	}
 }
 

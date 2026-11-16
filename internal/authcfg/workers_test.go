@@ -7,7 +7,7 @@ import (
 )
 
 func TestPasswordWorkersFromUsesPoolRoom(t *testing.T) {
-	if got := PasswordWorkersFrom(40, 8); got != 16 {
+	if got := PasswordWorkersFrom(40, 8); got != 28 {
 		t.Fatalf("40 conns 8 session: got %d", got)
 	}
 	if got := PasswordWorkersFrom(20, 8); got != 8 {
@@ -16,9 +16,9 @@ func TestPasswordWorkersFromUsesPoolRoom(t *testing.T) {
 	if got := PasswordWorkersFrom(8, 8); got != 2 {
 		t.Fatalf("floor: got %d", got)
 	}
-	// 连接池再大也不超过上限，避免单进程开过多连接。
-	if got := PasswordWorkersFrom(200, 8); got != maxPasswordWorkers {
-		t.Fatalf("cap: got %d", got)
+	// 连接池再大，工人数仍等于池子减去 session 工人和余量。
+	if got := PasswordWorkersFrom(200, 8); got != 188 {
+		t.Fatalf("pool room: got %d", got)
 	}
 }
 

@@ -63,4 +63,19 @@ func TestSeedGearStats(t *testing.T) {
 	if dodge != 2200 {
 		t.Fatalf("enhanced shoes %d", dodge)
 	}
+	bag.set(5, 2006)
+	if c := sh.Mutate(wearReq(1, 9, 5, 9), bag); c != code.OK {
+		t.Fatal(c)
+	}
+	hitRate, ok := combat.HitRate(9)
+	if !ok || hitRate != 2000 {
+		t.Fatalf("necklace %d", hitRate)
+	}
+	if _, c := sh.Enhance(9, 9, false, newMat(1, 0)); c != code.OK {
+		t.Fatal(c)
+	}
+	hitRate, _ = combat.HitRate(9)
+	if hitRate != 2200 || dodge != 2200 {
+		t.Fatalf("enhanced necklace hit=%d dodge=%d", hitRate, dodge)
+	}
 }

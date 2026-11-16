@@ -7,8 +7,9 @@ import (
 	cprofile "github.com/cherry-game/cherry/profile"
 )
 
-// maxPasswordWorkers 是每个登录进程密码工人数的上限，与 session 工人上限一致，避免单进程开过多连接。
-const maxPasswordWorkers = 16
+// maxPasswordWorkers 不再单独封顶。工人数由连接池减去 session 工人和余量决定，
+// 避免 16 路哈希把 2000 个签发排到 20 秒网关超时。
+const reservedConns = 4
 
 // SessionWorkers 返回每个登录节点的 session 工人数。未配置时为 8，上限 16，以免超过单进程 MySQL 连接池。
 func SessionWorkers() int {
@@ -28,9 +29,9 @@ func SessionWorkers() int {
 }
 
 // PasswordWorkersFrom 计算每个登录进程的密码工人数。
-// 按可用数据库连接数决定，留给 session 工人和其余数据库调用 4 条连接，上限 16。
-// 不再按核数平分：bcrypt 是纯 CPU 活，连接够就该多开工人，
-// 否则 2000 人同时签发的吞吐被工人数卡死（实测每请求约 196ms，20 秒窗口需要 ≥14 并发）。
+// 按可用数据库连接数决定，留给 session 工人和其余数据库调用 4 条连接。
+// bcrypt 在事务外，工人平时不占着连接；写账号那一下才从池里取。
+// 不再按核数平分，也不再把工人数卡在 16。
 func PasswordWorkersFrom(openConns, sessionWorkers int) int {
 	if openConns < 1 {
 		openConns = 20
@@ -38,12 +39,9 @@ func PasswordWorkersFrom(openConns, sessionWorkers int) int {
 	if sessionWorkers < 1 {
 		sessionWorkers = 8
 	}
-	n := openConns - sessionWorkers - 4
+	n := openConns - sessionWorkers - reservedConns
 	if n < 2 {
 		n = 2
-	}
-	if n > maxPasswordWorkers {
-		n = maxPasswordWorkers
 	}
 	return n
 }

@@ -20,6 +20,7 @@ const (
 	statDamageReduction statKind = "damage_reduction"
 	statLifesteal       statKind = "lifesteal"
 	statDodge           statKind = "dodge"
+	statHit             statKind = "hit"
 )
 
 // buffEffect 与 cfg_buff.effect 相同。
@@ -55,6 +56,7 @@ type EquipBonus struct {
 	DamageReduction int32
 	Lifesteal       int32
 	Dodge           int32 // 穿着提供的躲闪率，万分比
+	Hit             int32 // 穿着提供的命中率，万分比
 }
 
 // SetEquipBonus 记下穿着加成并立刻重算。commit 为真时把这次结果记成下一拍的比较基准。
@@ -71,6 +73,7 @@ func SetEquipBonus(uid int64, b EquipBonus, commit bool) {
 	u.eqCritRate, u.eqCritDamage, u.eqPenetrate = b.CritRate, b.CritDamage, b.Penetrate
 	u.eqDamageBonus, u.eqDamageReduction, u.eqLifesteal = b.DamageBonus, b.DamageReduction, b.Lifesteal
 	u.eqDodge = b.Dodge
+	u.eqHit = b.Hit
 	refreshAttrs(u, nowFn())
 	if commit {
 		commitAppearance(uid)
@@ -110,6 +113,17 @@ func DodgeRate(uid int64) (int32, bool) {
 	return u.dodge, true
 }
 
+// HitRate 返回命中率的最终万分比。10000 表示 100%。
+func HitRate(uid int64) (int32, bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	u := units[uid]
+	if u == nil {
+		return 0, false
+	}
+	return u.hit, true
+}
+
 // refreshAttrs 用还没到期的属性 Buff 和穿着重算生命、攻击、防御和六项百分比。
 // 生命上限升高时当前生命加上差额；降低时把当前生命压到新上限。死亡单位不在这里改。
 // 六项基础为 0。配表里的 flat 和 percent 都是百分点，加总后再套现有公式。
@@ -126,6 +140,7 @@ func refreshAttrs(u *unit, now int64) {
 	damageReduction := u.eqDamageReduction
 	lifesteal := u.eqLifesteal
 	dodge := u.eqDodge
+	hit := u.eqHit
 	for _, b := range u.buffs {
 		if b == nil || b.effect != effectAttr || now >= b.expireAt {
 			continue
@@ -167,6 +182,8 @@ func refreshAttrs(u *unit, now int64) {
 			lifesteal += add
 		case statDodge:
 			dodge += add
+		case statHit:
+			hit += add
 		}
 	}
 	u.attack = scaleStat(u.baseAttack, atkFlat, atkPct, 0)
@@ -179,6 +196,7 @@ func refreshAttrs(u *unit, now int64) {
 	u.damageReduction = clampStat(scaleStat(0, damageReduction, 0, 0), 0, 75)
 	u.lifesteal = clampStat(scaleStat(0, lifesteal, 0, 0), 0, 100)
 	u.dodge = clampStat(dodge, 0, 10000)
+	u.hit = clampStat(hit, 0, 10000)
 }
 
 // scaleStat 计算最终属性：(基础 + 固定加成) × (100 + 百分比) / 100，向下取整。
@@ -241,8 +259,8 @@ func rawOutgoing(attacker *unit, skillDamage, factor int32) int64 {
 	return raw
 }
 
-// resolveStrike 先按目标躲闪率掷点，没躲开再走暴击和减伤。
-// 出手值小于等于 0 时不掷躲闪。躲开时不掷暴击，伤害为 0。
+// resolveStrike 先按有效躲闪率掷点，没躲开再走暴击和减伤。
+// 有效躲闪率是目标躲闪减去攻击方命中，小于 0 按 0。出手值小于等于 0 时不掷。躲开时不掷暴击。
 func resolveStrike(attacker, defender *unit, skillDamage, factor int32, now int64) (dmg int32, crit, dodged bool) {
 	refreshAttrs(attacker, now)
 	refreshAttrs(defender, now)
@@ -250,11 +268,27 @@ func resolveStrike(attacker, defender *unit, skillDamage, factor int32, now int6
 	if raw <= 0 {
 		return 0, false, false
 	}
-	if defender != nil && dodgeRoll(defender.dodge) {
+	if rate := effectiveDodge(attacker, defender); rate > 0 && dodgeRoll(rate) {
 		return 0, false, true
 	}
 	dmg, crit = finishOutgoing(attacker, defender, raw)
 	return dmg, crit, false
+}
+
+// effectiveDodge 返回这一下要用来掷点的躲闪率。双方都已限制在 0 到 10000。
+// 命中不低于躲闪时返回 0，调用方不再掷点。
+func effectiveDodge(attacker, defender *unit) int32 {
+	if defender == nil {
+		return 0
+	}
+	hit := int32(0)
+	if attacker != nil {
+		hit = attacker.hit
+	}
+	if defender.dodge <= hit {
+		return 0
+	}
+	return defender.dodge - hit
 }
 
 // finishOutgoing 从已算好的基数走暴击、穿透减防、伤害加成和受伤减免。
@@ -413,4 +447,5 @@ func resetBaseStats(u *unit) {
 	u.damageReduction = 0
 	u.lifesteal = 0
 	u.dodge = 0
+	u.hit = 0
 }

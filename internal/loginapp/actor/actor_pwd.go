@@ -28,106 +28,152 @@ func (p *ActorPwd) AliasID() string {
 	return "pwd"
 }
 
-// OnInit 按本机核数和数据库连接池建好密码工人。
+// OnInit 按数据库连接池建好密码工人。工人只算哈希和写账号。
 func (p *ActorPwd) OnInit() {
 	n := authcfg.PasswordWorkers()
+	clog.Infof("login password workers=%d", n)
 	p.gate = admit.New(n)
 	for i := 0; i < n; i++ {
-		if _, err := p.Child().Create(strconv.Itoa(i), &ActorPwdWorker{id: i, gate: p.gate}); err != nil {
+		if _, err := p.Child().Create(strconv.Itoa(i), &ActorPwdWorker{id: i}); err != nil {
 			clog.Warnf("create login password worker %d: %v", i, err)
 		}
 	}
 }
 
-// OnRemoteReceived 签发先占名额。目标工人满了就换下一个，都满则马上回复登录繁忙，不进入工人邮箱。
+// OnRemoteReceived 把限流和发 token 放在工人外面。工人名额只包住哈希和写账号。
 func (p *ActorPwd) OnRemoteReceived(m *cfacade.Message) (bool, bool) {
-	if m == nil || m.FuncName != "issueToken" || m.TargetPath() == nil || m.TargetPath().ChildID == "" {
+	if m == nil || m.FuncName != "issueToken" {
 		return true, false
 	}
-	start, err := strconv.Atoi(m.TargetPath().ChildID)
-	if err != nil {
-		start = 0
+	go p.issueOutside(m)
+	return false, false
+}
+
+// issueOutside 在工人名额外做限流、封禁和发 token。哈希交给子工人。
+func (p *ActorPwd) issueOutside(m *cfacade.Message) {
+	req, err := issueRequest(m)
+	if err != nil || req == nil || strings.TrimSpace(req.Nickname) == "" || strings.TrimSpace(req.Password) == "" {
+		replyCode(m, code.LoginFail)
+		return
+	}
+	if c := rejectIfMaintenance(); c != code.OK {
+		replyCode(m, c)
+		return
+	}
+	if blocked, blockErr := persistence.IsLoginBlocked(req.ClientIp, req.Nickname); blockErr == nil && blocked {
+		replyCode(m, code.LoginRateLimited)
+		return
+	}
+	deviceID := strings.TrimSpace(req.DeviceId)
+	if deviceID == "" {
+		replyCode(m, code.DeviceIDRequired)
+		return
+	}
+
+	start := 0
+	if path := m.TargetPath(); path != nil && path.ChildID != "" {
+		if n, conv := strconv.Atoi(path.ChildID); conv == nil {
+			start = n
+		}
 	}
 	id, ok := p.gate.AcquireFrom(start)
 	if !ok {
 		replyCode(m, code.LoginBusy)
-		return false, false
+		return
 	}
-	child, found := p.Child().Get(strconv.Itoa(id))
-	if !found {
-		p.gate.Release(id)
-		replyCode(m, code.LoginBusy)
-		return false, false
+	var account protocol.IssueTokenResponse
+	rc := p.CallWait(p.NewMyChildPath(strconv.Itoa(id)), "hashAccount", req, &account)
+	p.gate.Release(id)
+	if rc != code.OK || account.Uid < 1 {
+		_ = persistence.RecordLoginFailure(req.ClientIp, req.Nickname)
+		if rc == code.OK {
+			rc = code.LoginFail
+		}
+		replyCode(m, rc)
+		return
 	}
-	child.PostRemote(m)
-	return false, false
+	if c := rejectIfBanned(account.Uid); c != code.OK {
+		replyCode(m, c)
+		return
+	}
+	_ = persistence.ClearLoginFailure(req.ClientIp, req.Nickname)
+	accessToken, accessExpireAt, refreshToken, refreshExpireAt, err := persistence.IssueTokenPair(account.Uid, deviceID)
+	if err != nil {
+		clog.Warnf("issueToken pair fail uid=%d err=%v", account.Uid, err)
+		replyCode(m, code.LoginFail)
+		return
+	}
+	replyIssue(m, &protocol.IssueTokenResponse{
+		Uid:             account.Uid,
+		AccessToken:     accessToken,
+		AccessExpireAt:  accessExpireAt,
+		RefreshToken:    refreshToken,
+		RefreshExpireAt: refreshExpireAt,
+	})
 }
 
-// ActorPwdWorker 只处理签发。哈希期间不占用 session 工人。
+func issueRequest(m *cfacade.Message) (*protocol.IssueTokenRequest, error) {
+	raw, ok := m.Args.([]byte)
+	if !ok {
+		return nil, errors.New("issue args")
+	}
+	req := &protocol.IssueTokenRequest{}
+	if err := proto.Unmarshal(raw, req); err != nil {
+		return nil, err
+	}
+	return req, nil
+}
+
+// ActorPwdWorker 只算哈希并写账号。限流和发 token 不占这个名额。
 type ActorPwdWorker struct {
 	cactor.Base
-	id   int
-	gate *admit.Gate
+	id int
 }
 
 func (p *ActorPwdWorker) OnInit() {
-	p.Remote().Register("issueToken", p.issueToken)
+	p.Remote().Register("hashAccount", p.hashAccount)
 }
 
-func (p *ActorPwdWorker) issueToken(req *protocol.IssueTokenRequest) (*protocol.IssueTokenResponse, int32) {
-	defer p.gate.Release(p.id)
-	if req == nil || strings.TrimSpace(req.Nickname) == "" || strings.TrimSpace(req.Password) == "" {
+// hashAccount 在事务外算 bcrypt，再在短事务里查号或建号。
+func (p *ActorPwdWorker) hashAccount(req *protocol.IssueTokenRequest) (*protocol.IssueTokenResponse, int32) {
+	if req == nil {
 		return nil, code.LoginFail
 	}
-	if c := rejectIfMaintenance(); c != code.OK {
-		return nil, c
-	}
-	if blocked, err := persistence.IsLoginBlocked(req.ClientIp, req.Nickname); err == nil && blocked {
-		return nil, code.LoginRateLimited
-	}
-
-	deviceID := strings.TrimSpace(req.DeviceId)
-	if deviceID == "" {
-		return nil, code.DeviceIDRequired
-	}
-
 	uid, err := persistence.LoginOrCreateAccount(req.Nickname, req.Password)
 	if err != nil || uid < 1 {
 		clog.Warnf("issueToken account fail nickname=%s uid=%d err=%v", req.Nickname, uid, err)
-		_ = persistence.RecordLoginFailure(req.ClientIp, req.Nickname)
 		if errors.Is(err, persistence.ErrInvalidPassword) {
 			return nil, code.InvalidPassword
 		}
 		return nil, code.LoginFail
 	}
-	if c := rejectIfBanned(uid); c != code.OK {
-		return nil, c
-	}
-	_ = persistence.ClearLoginFailure(req.ClientIp, req.Nickname)
-	accessToken, accessExpireAt, refreshToken, refreshExpireAt, err := persistence.IssueTokenPair(uid, deviceID)
-	if err != nil {
-		clog.Warnf("issueToken pair fail uid=%d err=%v", uid, err)
-		return nil, code.LoginFail
-	}
-	return &protocol.IssueTokenResponse{
-		Uid:             uid,
-		AccessToken:     accessToken,
-		AccessExpireAt:  accessExpireAt,
-		RefreshToken:    refreshToken,
-		RefreshExpireAt: refreshExpireAt,
-	}, code.OK
+	return &protocol.IssueTokenResponse{Uid: uid}, code.OK
 }
 
 func replyCode(m *cfacade.Message, c int32) {
+	replyProto(m, &cproto.Response{Code: c})
+}
+
+func replyIssue(m *cfacade.Message, rsp *protocol.IssueTokenResponse) {
+	data, err := proto.Marshal(rsp)
+	if err != nil {
+		clog.Warnf("reply issue token err=%v", err)
+		replyCode(m, code.LoginFail)
+		return
+	}
+	replyProto(m, &cproto.Response{Code: code.OK, Data: data})
+}
+
+func replyProto(m *cfacade.Message, rsp *cproto.Response) {
 	if m == nil || m.Reply == "" {
 		return
 	}
-	body, err := proto.Marshal(&cproto.Response{Code: c})
+	body, err := proto.Marshal(rsp)
 	if err != nil {
-		clog.Warnf("reply login code=%d err=%v", c, err)
+		clog.Warnf("reply login code=%d err=%v", rsp.GetCode(), err)
 		return
 	}
 	if err = cnats.ReplySync(m.ReqID, m.Reply, body); err != nil {
-		clog.Warnf("reply login code=%d err=%v", c, err)
+		clog.Warnf("reply login code=%d err=%v", rsp.GetCode(), err)
 	}
 }

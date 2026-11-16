@@ -306,7 +306,7 @@ func attrProto(itemID, level int32) []*protocol.EquipAttr {
 }
 
 // bonus 把当前穿着的属性加成加总。生命、攻击、防御按模式分开。
-// 暴击率、暴击伤害、穿透、伤害加成、受伤减免和吸血的数值都是百分点。
+// 暴击率、暴击伤害、穿透、伤害加成、受伤减免和吸血的数值都是百分点。躲闪和命中是万分比。
 func (s *Sheet) bonus() combat.EquipBonus {
 	var b combat.EquipBonus
 	for _, p := range s.slots {
@@ -356,6 +356,8 @@ func addBonus(b *combat.EquipBonus, stat, mode string, value int32) {
 		b.Lifesteal += value
 	case "dodge":
 		b.Dodge += value
+	case "hit":
+		b.Hit += value
 	}
 }
 
