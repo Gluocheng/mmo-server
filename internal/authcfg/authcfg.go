@@ -46,7 +46,8 @@ func PasswordWorkersFrom(openConns, sessionWorkers int) int {
 	return n
 }
 
-// PasswordWorkers 返回本进程应启动的密码工人数。节点数读 profile，核数读本机。
+// PasswordWorkers 返回本进程应启动的密码工人数。
+// 只读 mysql.max_open_conns。游戏服的 game_max_open_conns 不参与，避免登录进程把 bcrypt 工人开到上百。
 func PasswordWorkers() int {
 	openConns := 20
 	if cfg := cprofile.GetConfig("mysql"); cfg != nil {

@@ -36,7 +36,10 @@ func TestEnabledLoginNodeIDsFromDockerProfile(t *testing.T) {
 	if len(got) != 2 || got[0] != "login-1" || got[1] != "login-2" {
 		t.Fatalf("got %v", got)
 	}
-	if n := PasswordWorkers(); n < 2 {
-		t.Fatalf("workers %d", n)
+	if n := PasswordWorkers(); n != 28 {
+		t.Fatalf("workers %d, want 28 from max_open_conns not game_max_open_conns", n)
+	}
+	if got := cprofile.GetConfig("mysql").GetInt("game_max_open_conns", 0); got != 100 {
+		t.Fatalf("game pool %d", got)
 	}
 }

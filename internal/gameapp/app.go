@@ -48,6 +48,7 @@ func Run(profileFilePath, nodeID string) {
 
 // mustLoadGameConfig 初始化玩家库，再从配置库加载策划配置。
 func mustLoadGameConfig() {
+	persistence.UseGamePool()
 	if err := persistence.Init(); err != nil {
 		panic("gameconfig: persistence init: " + err.Error())
 	}

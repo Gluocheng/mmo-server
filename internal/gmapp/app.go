@@ -69,6 +69,7 @@ func (a *App) Run() error {
 	if _, err := cprofile.Init(a.profilePath, gmNodeID); err != nil {
 		return fmt.Errorf("gm profile: %w", err)
 	}
+	persistence.UseGamePool()
 	if err := persistence.Init(); err != nil {
 		return fmt.Errorf("gm persistence: %w", err)
 	}

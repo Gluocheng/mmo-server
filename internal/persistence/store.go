@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	clog "github.com/cherry-game/cherry/logger"
 	cprofile "github.com/cherry-game/cherry/profile"
 	"github.com/example/mmo-server/internal/gtime"
 	"github.com/redis/go-redis/v9"
@@ -19,6 +20,7 @@ type config struct {
 	configDSN        string
 	maxOpenConn      int
 	maxIdleConn      int
+	gameMaxOpenConn  int
 	configMaxOpen    int
 	configMaxIdle    int
 	cacheTTL         time.Duration
@@ -45,6 +47,8 @@ var (
 	cfgDB      *gorm.DB
 	rdb        *redis.Client
 	cfg        config
+	// useGamePool 为真时，玩家库连接池用 game_max_open_conns。游戏服和 GM 在 Init 前打开。
+	useGamePool bool
 )
 
 func Init() error {
@@ -55,7 +59,13 @@ func Init() error {
 			return
 		}
 
-		gdb, err := openMySQL(cfg.mysqlDSN, cfg.maxOpenConn, cfg.maxIdleConn)
+		openN, idleN := cfg.maxOpenConn, cfg.maxIdleConn
+		if useGamePool {
+			// 游戏服突发查角色要同时握住这些连接，空闲数跟打开数对齐，避免队尾把连接还回去再等。
+			openN = cfg.gameMaxOpenConn
+			idleN = openN
+		}
+		gdb, err := openMySQL(cfg.mysqlDSN, openN, idleN)
 		if err != nil {
 			initErr = err
 			return
@@ -96,6 +106,7 @@ func Init() error {
 		}
 		gtime.LoadBiasFromRedis(ctx, rdb, cfg.keyPrefix)
 		db = gdb
+		clog.Infof("persistence: player pool open=%d idle=%d game_pool=%v", openN, idleN, useGamePool)
 	})
 	return initErr
 }
@@ -116,11 +127,16 @@ func loadConfig() config {
 	if configIdle < 1 || configIdle > configOpen {
 		configIdle = configOpen
 	}
+	gameOpen := my.GetInt("game_max_open_conns", 100)
+	if gameOpen < 1 {
+		gameOpen = 100
+	}
 	return config{
 		mysqlDSN:         my.GetString("dsn", ""),
 		configDSN:        my.GetString("config_dsn", ""),
 		maxOpenConn:      my.GetInt("max_open_conns", 20),
 		maxIdleConn:      my.GetInt("max_idle_conns", 10),
+		gameMaxOpenConn:  gameOpen,
 		configMaxOpen:    configOpen,
 		configMaxIdle:    configIdle,
 		cacheTTL:         time.Duration(rd.GetInt("cache_ttl_seconds", 600)) * time.Second,
@@ -138,6 +154,12 @@ func loadConfig() config {
 
 func CacheTTL() time.Duration {
 	return cfg.cacheTTL
+}
+
+// UseGamePool 让随后的 Init 使用 mysql.game_max_open_conns。
+// 游戏服和 GM 在 Init 之前调用。登录服不调用，继续用 max_open_conns，避免密码工人跟着变多。
+func UseGamePool() {
+	useGamePool = true
 }
 
 func KeyPrefix() string {

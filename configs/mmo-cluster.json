@@ -141,6 +141,7 @@
     "config_dsn": "root:123456@tcp(127.0.0.1:3306)/mmo_cfg?charset=utf8mb4&parseTime=True&loc=Local",
     "max_open_conns": 40,
     "max_idle_conns": 40,
+    "game_max_open_conns": 100,
     "config_max_open_conns": 4,
     "config_max_idle_conns": 2
   },

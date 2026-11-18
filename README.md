@@ -606,7 +606,7 @@ CI：`.github/workflows/go.yml`（`go test` + 五节点 `go build` + Docker 镜�
 
 - `cluster.nats.address` / `master_node_id`
 - `node.gate[].address` → `gate-1` 为 `:10110`，`gate-2` 为 `:10111`。对外 `10100` 由 `gate_entry.listen` 转发，按当前连接数选择网关
-- `mysql.dsn`（玩家库 `mmo`）、`mysql.config_dsn`（配置库 `mmo_cfg`）
+- `mysql.dsn`（玩家库 `mmo`）、`mysql.config_dsn`（配置库 `mmo_cfg`）。`mysql.max_open_conns` 给登录服，`mysql.game_max_open_conns` 给游戏服和 GM
 - `auth.session_policy`（`kick_old` / `coexist` / `device_limit`）、`auth.max_devices_per_uid`
 - `redis.`*（TTL、限流、`key_prefix`）
 - `gameconfig.allow_reload`（是否允许热更）、`gameconfig.import_data_dir`
