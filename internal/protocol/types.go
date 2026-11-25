@@ -21,6 +21,7 @@ type (
 	SceneLineCount        = pb.SceneLineCount
 	MoveRequest           = pb.MoveRequest
 	MoveBroadcast         = pb.MoveBroadcast
+	AOIBatch              = pb.AOIBatch
 	PlayerInfo            = pb.PlayerInfo
 	PlayerSelectResponse  = pb.PlayerSelectResponse
 	PlayerCreateRequest   = pb.PlayerCreateRequest

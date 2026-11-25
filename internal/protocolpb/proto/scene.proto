@@ -7,6 +7,7 @@ option go_package = "github.com/example/mmo-server/internal/protocolpb/gen;proto
 message EnterGameRequest {
   int64 player_id = 1 [json_name = "playerId"];
   int32 scene_id = 2 [json_name = "sceneId"];
+  bool aoi_batch_v1 = 3 [json_name = "aoiBatchV1"];
 }
 
 message EnterGameResponse {
@@ -17,6 +18,7 @@ message EnterGameResponse {
   float y = 5 [json_name = "y"];
   float z = 6 [json_name = "z"];
   repeated SceneActor nearby = 7 [json_name = "nearby"];
+  uint64 aoi_generation = 8 [json_name = "aoiGeneration"];
 }
 
 // SceneActor 是同一条线 AOI 内的其他单位。actor_type 为 0 表示玩家，1 表示怪物。
@@ -40,6 +42,15 @@ message SceneSwitchResponse {
   float y = 4 [json_name = "y"];
   float z = 5 [json_name = "z"];
   repeated SceneActor nearby = 6 [json_name = "nearby"];
+  uint64 aoi_generation = 7 [json_name = "aoiGeneration"];
+}
+
+message AOIBatch {
+  int32 scene_id = 1 [json_name = "sceneId"];
+  int32 line = 2 [json_name = "line"];
+  uint64 generation = 3;
+  repeated SceneActor upserts = 4;
+  repeated int64 left_uids = 5 [json_name = "leftUids"];
 }
 
 // ScenePresence 通知周围的人有人进入或离开这条线。

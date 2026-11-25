@@ -72,13 +72,15 @@ func PublishEnter(sender cfacade.IActor, uid int64) {
 	}
 }
 
-// PublishLeft 切走之后，自己丢掉旧视野，附近玩家丢掉自己。
-func PublishLeft(sender cfacade.IActor, uid int64, before []int64) {
+// PublishLeft 切走后通知旧邻居。批量客户端按切图回包重建视野，省略自己的逐条离场通知。
+func PublishLeft(sender cfacade.IActor, uid int64, before []int64, wasBatch bool) {
 	for _, id := range before {
 		if id == uid {
 			continue
 		}
-		pushGone(sender, uid, id)
+		if !wasBatch {
+			pushGone(sender, uid, id)
+		}
 		if isPlayer(id) {
 			pushGone(sender, id, uid)
 		}
@@ -181,6 +183,10 @@ func readSnap(uid int64) (Snap, bool) {
 
 // pushSnap 沿观众进场时记下的网关路径推 onCombatSnapshot。没有连接则跳过。
 func pushSnap(sender cfacade.IActor, viewer int64, snap Snap) {
+	// 批量模式仅在禁战主城启用，角色的出现和消失由场景消息同步。
+	if world.UsesAOIBatch(viewer) {
+		return
+	}
 	path, ok := world.AgentPath(viewer)
 	if !ok || path == "" || sender == nil {
 		return
@@ -200,7 +206,7 @@ func pushSnap(sender cfacade.IActor, viewer int64, snap Snap) {
 
 // pushGone 推 onCombatGone。自己不会收到自己的消失。
 func pushGone(sender cfacade.IActor, viewer, uid int64) {
-	if viewer == uid {
+	if viewer == uid || world.UsesAOIBatch(viewer) {
 		return
 	}
 	path, ok := world.AgentPath(viewer)

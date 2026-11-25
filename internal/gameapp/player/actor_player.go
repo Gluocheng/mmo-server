@@ -126,7 +126,7 @@ func (p *actorPlayer) enter(session *cproto.Session, req *protocol.EnterGameRequ
 		p.ResponseCode(session, code.SceneInvalid)
 		return
 	}
-	view, c := world.ArriveMain(p, session.Uid, session.AgentPath, lineRule(main))
+	view, c := world.ArriveMainWithAOI(p, session.Uid, session.AgentPath, lineRule(main), req.AoiBatchV1)
 	if c != code.OK {
 		p.ResponseCode(session, c)
 		return
@@ -153,7 +153,7 @@ func (p *actorPlayer) enter(session *cproto.Session, req *protocol.EnterGameRequ
 	nearby, ids := nearbyProto(view.Nearby)
 	p.Response(session, &protocol.EnterGameResponse{
 		SceneId: view.SceneID, Line: view.Line, X: view.X, Y: view.Y, Z: view.Z,
-		Players: ids, Nearby: nearby,
+		Players: ids, Nearby: nearby, AoiGeneration: view.AOIGeneration,
 	})
 	combat.PublishEnter(p, session.Uid)
 	broadcast.NoteSeen(session.Uid)
@@ -181,6 +181,7 @@ func (p *actorPlayer) switchScene(session *cproto.Session, req *protocol.SceneSw
 		}
 	}
 	before := world.NearbyUIDs(session.Uid)
+	wasBatch := world.UsesAOIBatch(session.Uid)
 	view, c := world.SwitchMap(p, session.Uid, lineRule(target), leftCd, gtime.Now().UnixMilli())
 	if c != code.OK {
 		p.ResponseCode(session, c)
@@ -198,10 +199,10 @@ func (p *actorPlayer) switchScene(session *cproto.Session, req *protocol.SceneSw
 	}
 	nearby, _ := nearbyProto(view.Nearby)
 	p.Response(session, &protocol.SceneSwitchResponse{
-		SceneId: view.SceneID, Line: view.Line, X: view.X, Y: view.Y, Z: view.Z, Nearby: nearby,
+		SceneId: view.SceneID, Line: view.Line, X: view.X, Y: view.Y, Z: view.Z, Nearby: nearby, AoiGeneration: view.AOIGeneration,
 	})
 	if view.Changed {
-		combat.PublishLeft(p, session.Uid, before)
+		combat.PublishLeft(p, session.Uid, before, wasBatch)
 		combat.PublishEnter(p, session.Uid)
 		broadcast.NoteSeen(session.Uid)
 	}
@@ -235,6 +236,7 @@ func lineRule(def gcruntime.SceneDef) world.LineRule {
 	return world.LineRule{
 		SceneID: def.ID, MaxOnline: def.MaxOnline, MaxLines: def.MaxLines,
 		SpawnX: def.SpawnX, SpawnY: def.SpawnY, SpawnZ: def.SpawnZ, SwitchCdMs: def.SwitchCdMs,
+		BatchAOI: def.Main && !def.AllowCombat,
 	}
 }
 

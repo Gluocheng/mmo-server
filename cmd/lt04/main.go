@@ -22,28 +22,59 @@ const (
 )
 
 var addr string
+var legacy bool
+var mixedSmoke bool
 
 type slot struct {
-	c    *pomeloClient.Client
-	uid  int64
-	line int32
-	mu   sync.Mutex
-	got  map[int64]int
+	c           *pomeloClient.Client
+	uid         int64
+	line        int32
+	mu          sync.Mutex
+	got         map[int64]int
+	generation  uint64
+	scene       int32
+	visible     map[int64]*protocol.SceneActor
+	early       []*protocol.AOIBatch
+	batches     int
+	legacyMoves int
 }
 
 func main() {
 	flag.StringVar(&addr, "addr", "gate-entry:10100", "gate entry host:port")
+	flag.BoolVar(&legacy, "legacy", false, "use the legacy onMove route")
+	flag.BoolVar(&mixedSmoke, "mixed-smoke", false, "check mixed clients and scene switching")
 	flag.Parse()
 	if err := waitReady(); err != nil {
 		fmt.Println(err)
 		os.Exit(1)
 	}
-	slots := make([]*slot, n)
+	size := n
+	if mixedSmoke {
+		size = 3
+	}
+	slots := make([]*slot, size)
 	if !prepare(slots) {
 		closeAll(slots)
 		os.Exit(1)
 	}
+	if mixedSmoke {
+		ok := checkMixed(slots)
+		closeAll(slots)
+		if !ok {
+			os.Exit(1)
+		}
+		return
+	}
+	if !legacy && !waitView("出生点满员视野", slots, func(_ int, _ int) bool { return true }, nil) {
+		closeAll(slots)
+		os.Exit(1)
+	}
 	if !position(slots) {
+		closeAll(slots)
+		os.Exit(1)
+	}
+	sameGroup := func(i, j int) bool { return (i < nearCount) == (j < nearCount) }
+	if !legacy && !waitView("移出 AOI 后的视野", slots, sameGroup, nil) {
 		closeAll(slots)
 		os.Exit(1)
 	}
@@ -91,13 +122,24 @@ func main() {
 	printStats("move", time.Since(wallStart), codes, lats)
 	cross := crossGroup(slots)
 	fmt.Printf("跨半径串线=%d\n", cross)
+	finalOK := true
+	if !legacy {
+		finalOK = waitView("最终坐标", slots, sameGroup, func(j int, unit *protocol.SceneActor) bool {
+			if j >= nearCount {
+				return unit.X == 0 && unit.Y == 0 && unit.Z == aoiFarZ
+			}
+			return unit.X == float32(j%3) && unit.Y == 0 && unit.Z == 0
+		})
+		printBatches(slots)
+	}
 	closeAll(slots)
-	if !aoiOK || count(codes, 0) != len(codes) || cross != 0 {
+	if !aoiOK || !finalOK || count(codes, 0) != len(codes) || cross != 0 {
 		os.Exit(1)
 	}
 }
 
 func prepare(slots []*slot) bool {
+	n := len(slots)
 	fmt.Printf("== 准备 %d 人进同一条主城线 ==\n", n)
 	codes := make([]int, n)
 	stamp := time.Now().UnixNano()
@@ -107,6 +149,7 @@ func prepare(slots []*slot) bool {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
+			useBatch := !legacy && (!mixedSmoke || i != 1)
 			s := &slot{got: map[int64]int{}}
 			slots[i] = s
 			c := pomeloClient.New(pomeloClient.WithRequestTimeout(20 * time.Second))
@@ -115,7 +158,16 @@ func prepare(slots []*slot) bool {
 				return
 			}
 			s.c = c
+			if useBatch {
+				c.On("onAOIBatch", s.onAOIBatch)
+			}
 			c.On("onMove", func(msg *pomeloMessage.Message) {
+				if useBatch {
+					s.mu.Lock()
+					s.legacyMoves++
+					s.mu.Unlock()
+					return
+				}
 				var b protocol.MoveBroadcast
 				if len(msg.Data) == 0 {
 					return
@@ -166,16 +218,16 @@ func prepare(slots []*slot) bool {
 			}
 			var entered protocol.EnterGameResponse
 			code, err = call(c, "game.player.enter", &protocol.EnterGameRequest{
-				PlayerId: created.Player.PlayerId, SceneId: 1,
+				PlayerId: created.Player.PlayerId, SceneId: 1, AoiBatchV1: useBatch,
 			}, &entered)
-			if err != nil || entered.SceneId != 1 || entered.Line < 1 {
+			if err != nil || entered.SceneId != 1 || entered.Line < 1 || (entered.AoiGeneration != 0) != useBatch {
 				if code == 0 {
 					code = -5
 				}
 				codes[i] = code
 				return
 			}
-			s.line = entered.Line
+			s.initView(&entered)
 		}(i)
 	}
 	wg.Wait()

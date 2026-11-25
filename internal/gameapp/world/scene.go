@@ -26,13 +26,17 @@ const (
 )
 
 type playerState struct {
-	agentPath    string
-	sceneID      int32
-	line         int32
-	x, y, z      float32
-	nextSwitchAt int64
-	actorType    int32
-	configID     int32
+	agentPath     string
+	sceneID       int32
+	line          int32
+	x, y, z       float32
+	nextSwitchAt  int64
+	actorType     int32
+	configID      int32
+	aoiCapable    bool
+	aoiGeneration uint64
+	aoiBatch      bool
+	aoiSeen       map[int64]Nearby
 }
 
 var (

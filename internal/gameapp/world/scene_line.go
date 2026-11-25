@@ -18,6 +18,7 @@ type LineRule struct {
 	SpawnY     float32
 	SpawnZ     float32
 	SwitchCdMs int32
+	BatchAOI   bool
 }
 
 // Nearby 是同一条线 AOI 内的其他单位。ActorType 为 0 表示玩家。
@@ -30,38 +31,43 @@ type Nearby struct {
 
 // RoomView 是进场或切图后回给客户端的位置。Changed 为 true 时调用方要重置战斗。
 type RoomView struct {
-	SceneID int32
-	Line    int32
-	X, Y, Z float32
-	Nearby  []Nearby
-	Changed bool
+	SceneID       int32
+	Line          int32
+	X, Y, Z       float32
+	Nearby        []Nearby
+	Changed       bool
+	AOIGeneration uint64
 }
 
 type presencePeer struct {
 	UID       int64
 	AgentPath string
+	BatchAOI  bool
 }
 
 // ArriveMain 进入主城。已在房间里的同 uid 会先离开旧线。失败时不占坑。
 func ArriveMain(sender cfacade.IActor, uid int64, agentPath string, rule LineRule) (RoomView, int32) {
+	return ArriveMainWithAOI(sender, uid, agentPath, rule, false)
+}
+
+// ArriveMainWithAOI 保存进场客户端声明的批量协议能力。
+func ArriveMainWithAOI(sender cfacade.IActor, uid int64, agentPath string, rule LineRule, aoiCapable bool) (RoomView, int32) {
 	if uid < 1 || rule.SceneID < 1 || rule.MaxOnline < 1 {
 		return RoomView{}, code.SceneInvalid
 	}
 	mu.Lock()
 	var left *protocol.ScenePresence
 	var leftPeers []presencePeer
-	if old, ok := inRoom[uid]; ok {
+	old, hadOld := inRoom[uid]
+	if hadOld {
 		leftPeers = peersOf(old, uid)
 		left = presenceOf(uid, old, false)
 		delete(inRoom, uid)
 	}
 	line, ok := pickLine(rule, uid)
 	if !ok {
-		if left != nil {
-			inRoom[uid] = playerState{
-				agentPath: agentPath, sceneID: left.SceneId, line: left.Line,
-				x: left.X, y: left.Y, z: left.Z,
-			}
+		if hadOld {
+			inRoom[uid] = old
 		}
 		mu.Unlock()
 		return RoomView{}, code.SceneFull
@@ -70,8 +76,9 @@ func ArriveMain(sender cfacade.IActor, uid int64, agentPath string, rule LineRul
 		agentPath: agentPath, sceneID: rule.SceneID, line: line,
 		x: rule.SpawnX, y: rule.SpawnY, z: rule.SpawnZ,
 	}
-	inRoom[uid] = st
 	view := viewOf(uid, st)
+	st.startAOI(aoiCapable, rule.BatchAOI, &view)
+	inRoom[uid] = st
 	enterPeers := peersOf(st, uid)
 	mu.Unlock()
 
@@ -123,8 +130,9 @@ func SwitchMap(sender cfacade.IActor, uid int64, target LineRule, leftCdMs int32
 		x: target.SpawnX, y: target.SpawnY, z: target.SpawnZ,
 		nextSwitchAt: next,
 	}
-	inRoom[uid] = st
 	view := viewOf(uid, st)
+	st.startAOI(cur.aoiCapable, target.BatchAOI, &view)
+	inRoom[uid] = st
 	view.Changed = true
 	enterPeers := peersOf(st, uid)
 	mu.Unlock()
@@ -169,7 +177,7 @@ func viewOf(self int64, st playerState) RoomView {
 	return RoomView{
 		SceneID: st.sceneID, Line: st.line,
 		X: st.x, Y: st.y, Z: st.z,
-		Nearby: nearbyOf(st, self),
+		Nearby: nearbyOf(st, self), AOIGeneration: st.aoiGeneration,
 	}
 }
 
@@ -196,7 +204,7 @@ func peersOf(st playerState, self int64) []presencePeer {
 	peers := make([]presencePeer, 0, len(near))
 	for _, n := range near {
 		other := inRoom[n.UID]
-		peers = append(peers, presencePeer{UID: n.UID, AgentPath: other.agentPath})
+		peers = append(peers, presencePeer{UID: n.UID, AgentPath: other.agentPath, BatchAOI: other.aoiBatch})
 	}
 	return peers
 }
@@ -259,7 +267,7 @@ func pushPresence(sender cfacade.IActor, peers []presencePeer, msg *protocol.Sce
 		return
 	}
 	for _, peer := range peers {
-		if peer.AgentPath == "" || peer.UID == msg.Uid {
+		if peer.AgentPath == "" || peer.UID == msg.Uid || peer.BatchAOI {
 			continue
 		}
 		pomelo.PushWithUID(sender, peer.AgentPath, peer.UID, "onScenePresence", msg)

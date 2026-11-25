@@ -61,6 +61,7 @@ func Bind(actor cfacade.IActor) {
 	if !started {
 		started = true
 		go loop()
+		go loopAOI(actor)
 	}
 	mu.Unlock()
 	cond.Signal()
@@ -188,6 +189,10 @@ func flushMove(job job) {
 	if actor != nil {
 		msg := &protocol.MoveBroadcast{Uid: job.uid, X: pose.X, Y: pose.Y, Z: pose.Z}
 		for _, id := range world.NearbyUIDs(job.uid) {
+			// 批量观察者会从 onAOIBatch 收到位置，避免再推单条 onMove。
+			if world.UsesAOIBatch(id) {
+				continue
+			}
 			path, has := world.AgentPath(id)
 			if !has || path == "" {
 				continue
