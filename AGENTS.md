@@ -85,3 +85,4 @@ GM 管理流: `HTTP POST → gm 进程 → NATS ClusterPacket → game ActorGM �
 - 保持改动聚焦且原子化
 - 为公开 API 编写文档
 - 项目约定变更时更新本文件
+- 压测满足用例验收条件后，直接把 `docs/plans/load-test.md` 总览中对应项的压测状态更新为「通过」，并记录实测结果。

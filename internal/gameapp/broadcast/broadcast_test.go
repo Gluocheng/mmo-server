@@ -1,10 +1,30 @@
 package broadcast
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/example/mmo-server/internal/gameapp/world"
 )
+
+// 后加入的玩家也要进入旧邻居的视野基准，否则旧邻居先走远时不会发消失通知。
+func TestNoteSeenRegistersLateNeighbor(t *testing.T) {
+	resetQueue(t)
+	const first, late = 81004, 81005
+	world.Place(first, "gate.user", 1, 1, 0, 0, 0)
+	defer world.Leave(first)
+	NoteSeen(first)
+
+	world.Place(late, "gate.user", 1, 1, 1, 0, 0)
+	defer world.Leave(late)
+	NoteSeen(late)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Contains(seenOf[first].ids, int64(late)) {
+		t.Fatal("旧邻居的视野基准缺少后进入的玩家")
+	}
+}
 
 func resetQueue(t *testing.T) {
 	t.Helper()

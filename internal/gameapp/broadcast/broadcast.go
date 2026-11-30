@@ -1,6 +1,7 @@
 package broadcast
 
 import (
+	"slices"
 	"sync"
 
 	cfacade "github.com/cherry-game/cherry/facade"
@@ -69,16 +70,33 @@ func Bind(actor cfacade.IActor) {
 
 // NoteSeen 记下这个玩家当前视野，作为下一次移动进出视野的基准。进场和切图成功后调用。
 func NoteSeen(uid int64) {
-	ids := append([]int64(nil), world.NearbyUIDs(uid)...)
 	mu.Lock()
+	defer mu.Unlock()
+	ids := world.NearbyUIDs(uid)
 	cur := seenOf[uid]
+	// 切图后移除旧邻居的反向记录，避免下一次移动重复通知旧场景。
+	for _, id := range cur.ids {
+		if slices.Contains(ids, id) {
+			continue
+		}
+		if peer, ok := seenOf[id]; ok {
+			peer.ids = slices.DeleteFunc(slices.Clone(peer.ids), func(candidate int64) bool { return candidate == uid })
+			seenOf[id] = peer
+		}
+	}
+	// 进场快照是双向推送的。后进入者也要写入已就绪邻居的移动视野基准。
+	for _, id := range ids {
+		if peer, ok := seenOf[id]; ok && !slices.Contains(peer.ids, uid) {
+			peer.ids = append(slices.Clone(peer.ids), uid)
+			seenOf[id] = peer
+		}
+	}
 	cur.gen++
 	if cur.gen == 0 {
 		cur.gen = 1
 	}
 	cur.ids = ids
 	seenOf[uid] = cur
-	mu.Unlock()
 }
 
 // Forget 丢掉玩家的视野基准和还没推的移动。断线时调用。
