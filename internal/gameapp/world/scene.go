@@ -4,6 +4,7 @@ import (
 	"math"
 	"sort"
 	"sync"
+	"time"
 
 	cfacade "github.com/cherry-game/cherry/facade"
 	clog "github.com/cherry-game/cherry/logger"
@@ -36,6 +37,9 @@ type playerState struct {
 	aoiCapable    bool
 	aoiGeneration uint64
 	aoiBatch      bool
+	combatAOI     bool
+	aoiSeq        uint64
+	nextFull      time.Time
 	aoiSeen       map[int64]Nearby
 }
 

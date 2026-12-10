@@ -19,20 +19,24 @@ import (
 const loadN = 50
 
 var addr string
+var batchMode bool
 
 type slot struct {
-	c      *pomeloClient.Client
-	uid    int64
-	line   int32
-	wolf   int64
-	mu     sync.Mutex
-	snaps  map[int64]*protocol.CombatSnapshot
-	gones  []int64
-	frames []*protocol.CombatFrame
+	batchProbe
+	c        *pomeloClient.Client
+	uid      int64
+	line     int32
+	wolf     int64
+	monsters []int64
+	mu       sync.Mutex
+	snaps    map[int64]*protocol.CombatSnapshot
+	gones    []int64
+	frames   []*protocol.CombatFrame
 }
 
 func main() {
 	flag.StringVar(&addr, "addr", "gate-entry:10100", "gate entry host:port")
+	flag.BoolVar(&batchMode, "combat-batch", true, "验证服务器战斗视野合批，关闭后复测旧协议")
 	flag.Parse()
 	if err := waitReady(); err != nil {
 		fmt.Println(err)
@@ -129,6 +133,9 @@ func fullChain() bool {
 	back := a.waitSnap(a.wolf, 2*time.Second)
 	fmt.Printf("再进视野快照生命=%d 命中生命=%d\n", a.snap(a.wolf).GetHp(), hit)
 	ok = ok && code == 0 && back && a.snap(a.wolf).GetHp() == hit
+	if batchMode && ok {
+		ok = checkFullRecovery(a)
+	}
 	closeAll(slots)
 	time.Sleep(1500 * time.Millisecond)
 	if ok {
@@ -169,6 +176,7 @@ func load() bool {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
+			slots[i].watchPush(slots[i].wolf, false)
 			code, lat := moveTo(slots[i], 80, 0, 10)
 			codes[i] = code
 			lats[i] = lat
@@ -184,7 +192,8 @@ func load() bool {
 		}
 	}
 	fmt.Printf("收到狼消失=%d\n", gone)
-	ok = ok && gone == loadN
+	delivered := pushStats("出视野", slots)
+	ok = ok && gone == loadN && delivered
 
 	start = time.Now()
 	for i := range slots {
@@ -192,6 +201,7 @@ func load() bool {
 		go func(i int) {
 			defer wg.Done()
 			slots[i].clearSnaps()
+			slots[i].watchPush(slots[i].wolf, true)
 			code, lat := moveTo(slots[i], 16, 0, 10)
 			codes[i] = code
 			lats[i] = lat
@@ -207,7 +217,8 @@ func load() bool {
 		}
 	}
 	fmt.Printf("再进视野收到狼快照=%d\n", back)
-	ok = ok && back == loadN
+	delivered = pushStats("重进视野", slots)
+	ok = ok && back == loadN && delivered
 
 	start = time.Now()
 	for i := range slots {
@@ -225,7 +236,7 @@ func load() bool {
 	ok = ok && count(codes, 0) == loadN
 	framed := 0
 	for _, s := range slots {
-		if s.waitHit(s.wolf, 2*time.Second) > 0 || s.sawDead(s.wolf) {
+		if s.waitOwnHit(2 * time.Second) {
 			framed++
 		}
 	}
@@ -247,7 +258,7 @@ func load() bool {
 		if s.line == 1 {
 			foreign = line2
 		}
-		if s.sawAny(foreign) {
+		if !s.waitSnap(s.wolf, 4*time.Second) || s.sawAny(foreign) {
 			cross++
 		}
 	}
@@ -278,7 +289,7 @@ func load() bool {
 			}
 		}
 		fmt.Printf("1线点名 code=%d 2线收到该狼帧=%d\n", code, leaked)
-		ok = ok && code == 0 && leaked == 0
+		ok = ok && code == 0 && hitter.sawHit(hitter.wolf) && leaked == 0
 	}
 	closeAll(slots)
 	if ok {
@@ -298,6 +309,7 @@ func enterMain(slots []*slot, tag string) bool {
 		go func(i int) {
 			defer wg.Done()
 			s := &slot{snaps: map[int64]*protocol.CombatSnapshot{}}
+			s.seenSnapshots = map[int64]bool{}
 			slots[i] = s
 			c := pomeloClient.New(pomeloClient.WithRequestTimeout(20 * time.Second))
 			if err := c.ConnectToWS(addr, ""); err != nil {
@@ -305,13 +317,23 @@ func enterMain(slots []*slot, tag string) bool {
 				return
 			}
 			s.c = c
+			c.On("onAOIBatch", func(msg *pomeloMessage.Message) {
+				var packet protocol.AOIBatch
+				if c.Serializer().Unmarshal(msg.Data, &packet) == nil {
+					s.observeBatch(&packet)
+				}
+			})
 			c.On("onCombatSnapshot", func(msg *pomeloMessage.Message) {
 				var snap protocol.CombatSnapshot
 				if len(msg.Data) == 0 || c.Serializer().Unmarshal(msg.Data, &snap) != nil || snap.Uid < 1 {
 					return
 				}
 				s.mu.Lock()
-				s.snaps[snap.Uid] = &snap
+				if !batchMode {
+					s.seenSnapshots[snap.Uid] = true
+					s.snaps[snap.Uid] = &snap
+					s.recordPush(snap.Uid, true)
+				}
 				s.mu.Unlock()
 			})
 			c.On("onCombatGone", func(msg *pomeloMessage.Message) {
@@ -320,7 +342,10 @@ func enterMain(slots []*slot, tag string) bool {
 					return
 				}
 				s.mu.Lock()
-				s.gones = append(s.gones, gone.Uid)
+				if !batchMode {
+					s.gones = append(s.gones, gone.Uid)
+					s.recordPush(gone.Uid, false)
+				}
 				s.mu.Unlock()
 			})
 			c.On("onCombatFrame", func(msg *pomeloMessage.Message) {
@@ -358,7 +383,10 @@ func enterMain(slots []*slot, tag string) bool {
 			}
 			s.uid = login.Uid
 			var created protocol.PlayerCreateResponse
-			_, _ = call(c, "game.player.select", &protocol.None{}, &protocol.PlayerSelectResponse{})
+			if code, err := call(c, "game.player.select", &protocol.None{}, &protocol.PlayerSelectResponse{}); err != nil {
+				codes[i] = code
+				return
+			}
 			code, err = call(c, "game.player.create", &protocol.PlayerCreateRequest{
 				Name: fmt.Sprintf("s%d-%d", stamp%1000000, i),
 			}, &created)
@@ -371,9 +399,9 @@ func enterMain(slots []*slot, tag string) bool {
 			}
 			var entered protocol.EnterGameResponse
 			code, err = call(c, "game.player.enter", &protocol.EnterGameRequest{
-				PlayerId: created.Player.PlayerId,
+				PlayerId: created.Player.PlayerId, CombatAoiV2: batchMode,
 			}, &entered)
-			if err != nil || entered.SceneId != 1 {
+			if err != nil || entered.SceneId != 1 || !s.acceptGeneration(entered.AoiGeneration) {
 				if code == 0 {
 					code = -5
 				}
@@ -400,7 +428,7 @@ func switchScene(slots []*slot, sceneID, wolfCfg int32) bool {
 			t := time.Now()
 			code, err := call(slots[i].c, "game.player.switchScene", &protocol.SceneSwitchRequest{SceneId: sceneID}, &rsp)
 			lats[i] = time.Since(t)
-			if err != nil || rsp.SceneId != sceneID || rsp.Line < 1 {
+			if err != nil || rsp.SceneId != sceneID || rsp.Line < 1 || !slots[i].acceptGeneration(rsp.AoiGeneration) {
 				if code == 0 {
 					code = -5
 				}
@@ -408,6 +436,13 @@ func switchScene(slots []*slot, sceneID, wolfCfg int32) bool {
 				return
 			}
 			slots[i].line = rsp.Line
+			// 记下回包中的全部怪物，以便检查其他分线的推送。
+			slots[i].monsters = nil
+			for _, unit := range rsp.Nearby {
+				if unit.GetActorType() == 1 {
+					slots[i].monsters = append(slots[i].monsters, unit.Uid)
+				}
+			}
 			slots[i].wolf = nearestMonster(rsp.Nearby, wolfCfg, rsp.X, rsp.Z)
 			if wolfCfg > 0 && slots[i].wolf < 1 {
 				codes[i] = -8
@@ -447,8 +482,8 @@ func wolfSet(slots []*slot, line int32) map[int64]struct{} {
 		if s == nil || s.line != line {
 			continue
 		}
-		if s.wolf > 0 {
-			out[s.wolf] = struct{}{}
+		for _, uid := range s.monsters {
+			out[uid] = struct{}{}
 		}
 	}
 	return out
@@ -656,7 +691,8 @@ func (s *slot) sawHit(target int64) bool {
 func (s *slot) sawAny(ids map[int64]struct{}) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for id := range s.snaps {
+	observed := s.seenSnapshots
+	for id := range observed {
 		if _, ok := ids[id]; ok {
 			return true
 		}

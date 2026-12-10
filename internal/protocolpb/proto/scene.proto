@@ -4,7 +4,11 @@ package mmo.protocol.v1;
 
 option go_package = "github.com/example/mmo-server/internal/protocolpb/gen;protocolpb";
 
+import "combat.proto";
+
 message EnterGameRequest {
+  // 支持全地图战斗视野合批，包含定期全量校准。
+  bool combat_aoi_v2 = 4;
   int64 player_id = 1 [json_name = "playerId"];
   int32 scene_id = 2 [json_name = "sceneId"];
   bool aoi_batch_v1 = 3 [json_name = "aoiBatchV1"];
@@ -46,6 +50,10 @@ message SceneSwitchResponse {
 }
 
 message AOIBatch {
+  // 每次换图重新编号。漏序后等下一份 full 重建位置和战斗外观。
+  uint64 sequence = 6;
+  bool full = 7;
+  repeated CombatSnapshot snapshots = 8;
   int32 scene_id = 1 [json_name = "sceneId"];
   int32 line = 2 [json_name = "line"];
   uint64 generation = 3;

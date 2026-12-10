@@ -38,3 +38,34 @@ func TestAOIBatchTracksFinalView(t *testing.T) {
 		t.Fatalf("old batch invalidated on switch: %+v, code %d", next, rc)
 	}
 }
+
+// 验证全图协议在战斗地图合并快照和消失，并在新的场景代次重新发全量。
+func TestCombatBatchAcrossScenes(t *testing.T) {
+	const viewer, peer = 987001, 987002
+	defer Leave(viewer)
+	defer Leave(peer)
+	rule := LineRule{SceneID: 987, MaxOnline: 3}
+	view, rc := ArriveWithCapabilities(nil, viewer, "gate.viewer", rule, false, true)
+	if rc != 0 {
+		t.Fatal(rc)
+	}
+	batches := CollectAOIBatches()
+	if len(batches) != 1 || !batches[0].Full || batches[0].Sequence != 1 || len(batches[0].SnapUIDs) != 1 || batches[0].SnapUIDs[0] != viewer {
+		t.Fatalf("首包错误 %+v", batches)
+	}
+	Place(peer, "gate.peer", 987, 1, 0, 0, 0)
+	batches = CollectAOIBatches()
+	if len(batches) != 1 || batches[0].Full || batches[0].Sequence != 2 || len(batches[0].SnapUIDs) != 1 || batches[0].SnapUIDs[0] != peer {
+		t.Fatalf("出现错误 %+v", batches)
+	}
+	Leave(peer)
+	batches = CollectAOIBatches()
+	if len(batches) != 1 || batches[0].Sequence != 3 || len(batches[0].LeftUIDs) != 1 || batches[0].LeftUIDs[0] != peer {
+		t.Fatalf("消失错误 %+v", batches)
+	}
+	next, rc := SwitchMap(nil, viewer, LineRule{SceneID: 988, MaxOnline: 3}, 0, 1)
+	batches = CollectAOIBatches()
+	if rc != 0 || next.AOIGeneration <= view.AOIGeneration || len(batches) != 1 || !batches[0].Full || batches[0].Sequence != 1 || batches[0].Generation != next.AOIGeneration {
+		t.Fatalf("切图首包错误 %+v", batches)
+	}
+}

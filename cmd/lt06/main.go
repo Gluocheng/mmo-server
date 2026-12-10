@@ -22,16 +22,25 @@ const (
 )
 
 var addr string
+var combatBatch bool
 
 type slot struct {
-	c        *pomeloClient.Client
-	playerID int64
-	line     int32
-	sceneID  int32
+	c                    *pomeloClient.Client
+	playerID             int64
+	uid                  int64
+	mu                   sync.Mutex
+	positions            map[int64]bool // 批量位置视野仅包含其他单位
+	visible              map[int64]bool
+	invalid              int
+	generation, sequence uint64
+	waitFull             bool
+	line                 int32
+	sceneID              int32
 }
 
 func main() {
 	flag.StringVar(&addr, "addr", "gate-entry:10100", "gate entry host:port")
+	flag.BoolVar(&combatBatch, "combat-batch", true, "启用全地图批量战斗视野协议")
 	flag.Parse()
 	if err := waitReady(); err != nil {
 		fmt.Println(err)
@@ -150,6 +159,7 @@ func load() bool {
 }
 
 func switchMany(group []*slot, sceneID int32) (bool, int) {
+	fmt.Printf("阶段=切图 地图=%d UTC=%s\n", sceneID, time.Now().UTC().Format(time.RFC3339Nano))
 	codes := make([]int, len(group))
 	lats := make([]time.Duration, len(group))
 	var wg sync.WaitGroup
@@ -160,7 +170,10 @@ func switchMany(group []*slot, sceneID int32) (bool, int) {
 			defer wg.Done()
 			code, lat, view := switchTo(group[i], sceneID)
 			lats[i] = lat
-			if code == 0 && view.SceneId != sceneID {
+			if code == 0 {
+				group[i].sceneID, group[i].line = view.SceneId, view.Line
+			}
+			if code == 0 && (view.SceneId != sceneID || view.Line < 1) {
 				code = -5
 			}
 			codes[i] = code
@@ -170,10 +183,12 @@ func switchMany(group []*slot, sceneID int32) (bool, int) {
 	printStats("switch", time.Since(start), codes, lats)
 	succ := count(codes, 0)
 	full := count(codes, 40051)
-	return succ+full == len(group) && full >= 1, succ
+	consistent := verifyPlayers(group)
+	return consistent && succ+full == len(group) && full >= 1, succ
 }
 
 func enterAll(slots []*slot, tag string) bool {
+	fmt.Printf("阶段=准备 组=%s UTC=%s\n", tag, time.Now().UTC().Format(time.RFC3339Nano))
 	n := len(slots)
 	codes := make([]int, n)
 	stamp := time.Now().UnixNano()
@@ -191,6 +206,7 @@ func enterAll(slots []*slot, tag string) bool {
 				return
 			}
 			s.c = c
+			s.observeCombat()
 			var issued protocol.IssueTokenResponse
 			code, err := call(c, "gate.user.issueToken", &protocol.IssueTokenRequest{
 				Nickname: fmt.Sprintf("%s%d-%d", tag, stamp, i),
@@ -216,7 +232,11 @@ func enterAll(slots []*slot, tag string) bool {
 				return
 			}
 			var created protocol.PlayerCreateResponse
-			_, _ = call(c, "game.player.select", &protocol.None{}, &protocol.PlayerSelectResponse{})
+			s.uid = login.Uid
+			if code, err := call(c, "game.player.select", &protocol.None{}, &protocol.PlayerSelectResponse{}); err != nil {
+				codes[i] = code
+				return
+			}
 			code, err = call(c, "game.player.create", &protocol.PlayerCreateRequest{
 				Name: fmt.Sprintf("%s%d-%d", tag, stamp%100000, i),
 			}, &created)
@@ -230,7 +250,7 @@ func enterAll(slots []*slot, tag string) bool {
 			s.playerID = created.Player.PlayerId
 			var entered protocol.EnterGameResponse
 			code, err = call(c, "game.player.enter", &protocol.EnterGameRequest{
-				PlayerId: s.playerID, SceneId: 1,
+				PlayerId: s.playerID, SceneId: 1, CombatAoiV2: combatBatch,
 			}, &entered)
 			if err != nil || entered.SceneId != 1 || entered.Line < 1 {
 				if code == 0 {
@@ -239,6 +259,7 @@ func enterAll(slots []*slot, tag string) bool {
 				codes[i] = code
 				return
 			}
+			s.beginView(entered.AoiGeneration)
 			s.line = entered.Line
 			s.sceneID = entered.SceneId
 		}(i)
@@ -270,6 +291,9 @@ func switchTo(s *slot, sceneID int32) (int, time.Duration, protocol.SceneSwitchR
 	code, err := call(s.c, "game.player.switchScene", &protocol.SceneSwitchRequest{SceneId: sceneID}, &rsp)
 	if err != nil && code == 0 {
 		code = -2
+	}
+	if code == 0 {
+		s.beginView(rsp.AoiGeneration)
 	}
 	return code, time.Since(start), rsp
 }
@@ -336,6 +360,7 @@ func call(c *pomeloClient.Client, route string, req, rsp interface{}) (int, erro
 }
 
 func closeAll(slots []*slot) {
+	fmt.Printf("阶段=断连 UTC=%s\n", time.Now().UTC().Format(time.RFC3339Nano))
 	for _, s := range slots {
 		if s != nil && s.c != nil {
 			s.c.Disconnect()

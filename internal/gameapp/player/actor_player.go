@@ -126,7 +126,7 @@ func (p *actorPlayer) enter(session *cproto.Session, req *protocol.EnterGameRequ
 		p.ResponseCode(session, code.SceneInvalid)
 		return
 	}
-	view, c := world.ArriveMainWithAOI(p, session.Uid, session.AgentPath, lineRule(main), req.AoiBatchV1)
+	view, c := world.ArriveWithCapabilities(p, session.Uid, session.AgentPath, lineRule(main), req.AoiBatchV1, req.CombatAoiV2)
 	if c != code.OK {
 		p.ResponseCode(session, c)
 		return

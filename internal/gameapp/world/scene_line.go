@@ -52,6 +52,11 @@ func ArriveMain(sender cfacade.IActor, uid int64, agentPath string, rule LineRul
 
 // ArriveMainWithAOI 保存进场客户端声明的批量协议能力。
 func ArriveMainWithAOI(sender cfacade.IActor, uid int64, agentPath string, rule LineRule, aoiCapable bool) (RoomView, int32) {
+	return ArriveWithCapabilities(sender, uid, agentPath, rule, aoiCapable, false)
+}
+
+// ArriveWithCapabilities 分别协商主城合批与全图战斗合批，兼容旧客户端。
+func ArriveWithCapabilities(sender cfacade.IActor, uid int64, agentPath string, rule LineRule, cityBatch, combatBatch bool) (RoomView, int32) {
 	if uid < 1 || rule.SceneID < 1 || rule.MaxOnline < 1 {
 		return RoomView{}, code.SceneInvalid
 	}
@@ -77,7 +82,8 @@ func ArriveMainWithAOI(sender cfacade.IActor, uid int64, agentPath string, rule 
 		x: rule.SpawnX, y: rule.SpawnY, z: rule.SpawnZ,
 	}
 	view := viewOf(uid, st)
-	st.startAOI(aoiCapable, rule.BatchAOI, &view)
+	st.combatAOI = combatBatch
+	st.startAOI(cityBatch || combatBatch, rule.BatchAOI || combatBatch, &view)
 	inRoom[uid] = st
 	enterPeers := peersOf(st, uid)
 	mu.Unlock()
@@ -131,7 +137,8 @@ func SwitchMap(sender cfacade.IActor, uid int64, target LineRule, leftCdMs int32
 		nextSwitchAt: next,
 	}
 	view := viewOf(uid, st)
-	st.startAOI(cur.aoiCapable, target.BatchAOI, &view)
+	st.combatAOI = cur.combatAOI
+	st.startAOI(cur.aoiCapable, target.BatchAOI || cur.combatAOI, &view)
 	inRoom[uid] = st
 	view.Changed = true
 	enterPeers := peersOf(st, uid)

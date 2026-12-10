@@ -1,5 +1,7 @@
 package world
 
+import "time"
+
 // AOIBatchView 记录一名观察者相对上一批的视野变化。
 type AOIBatchView struct {
 	UID        int64
@@ -9,6 +11,9 @@ type AOIBatchView struct {
 	Generation uint64
 	Upserts    []Nearby
 	LeftUIDs   []int64
+	Sequence   uint64
+	Full       bool
+	SnapUIDs   []int64
 }
 
 // aoiGeneration 由 mu 保护。重连或切图后使用新代次，客户端据此过滤旧批次。
@@ -66,6 +71,7 @@ func CollectAOIBatches() []AOIBatchView {
 	}
 	mu.RUnlock()
 
+	now := time.Now()
 	var batches []AOIBatchView
 	for _, room := range rooms {
 		for uid, observer := range room {
@@ -76,6 +82,11 @@ func CollectAOIBatches() []AOIBatchView {
 				UID: uid, AgentPath: observer.agentPath, SceneID: observer.sceneID,
 				Line: observer.line, Generation: observer.aoiGeneration,
 			}
+			// 全量校准覆盖末包丢失，其余心跳只发送实际变化。
+			batch.Full = observer.combatAOI && !now.Before(observer.nextFull)
+			if batch.Full {
+				batch.SnapUIDs = append(batch.SnapUIDs, uid)
+			}
 			next := make(map[int64]Nearby, len(observer.aoiSeen))
 			for otherUID, other := range room {
 				if otherUID == uid || !withinAOI(observer.x, observer.z, other.x, other.z) {
@@ -83,7 +94,10 @@ func CollectAOIBatches() []AOIBatchView {
 				}
 				unit := Nearby{UID: otherUID, X: other.x, Y: other.y, Z: other.z, ActorType: other.actorType, ConfigID: other.configID}
 				next[otherUID] = unit
-				if prev, ok := observer.aoiSeen[otherUID]; !ok || prev != unit {
+				if _, seen := observer.aoiSeen[otherUID]; observer.combatAOI && (batch.Full || !seen) {
+					batch.SnapUIDs = append(batch.SnapUIDs, otherUID)
+				}
+				if prev, ok := observer.aoiSeen[otherUID]; batch.Full || !ok || prev != unit {
 					batch.Upserts = append(batch.Upserts, unit)
 				}
 			}
@@ -92,13 +106,20 @@ func CollectAOIBatches() []AOIBatchView {
 					batch.LeftUIDs = append(batch.LeftUIDs, otherUID)
 				}
 			}
-			if len(batch.Upserts)+len(batch.LeftUIDs) == 0 {
+			if !batch.Full && len(batch.Upserts)+len(batch.LeftUIDs) == 0 {
 				continue
 			}
 			mu.Lock()
 			// 计算期间玩家可能切图或断线。只有代次仍匹配才推进视野基准。
 			current, ok := inRoom[uid]
 			if ok && current.aoiGeneration == batch.Generation {
+				if current.combatAOI {
+					current.aoiSeq++
+					batch.Sequence = current.aoiSeq
+				}
+				if batch.Full {
+					current.nextFull = now.Add(3 * time.Second)
+				}
 				current.aoiSeen = next
 				inRoom[uid] = current
 				batches = append(batches, batch)

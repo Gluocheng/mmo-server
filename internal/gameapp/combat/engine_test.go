@@ -358,3 +358,38 @@ func TestQueuedCastDroppedWhenStunned(t *testing.T) {
 		t.Fatalf("hp %d", hp)
 	}
 }
+
+// 验证同一拍的攻击者、受击者和旁观者看到的协议字段与战斗引擎的最终生命一致。
+func TestSettlementMatchesPublishedHitAndSnapshot(t *testing.T) {
+	seed(t, 64)
+	const attacker, target, viewer int64 = 98001, 98002, 98003
+	join(t, attacker, 0)
+	join(t, target, 1)
+	join(t, viewer, 2)
+	for i, skill := range []int32{1, 3} {
+		hpBefore, _, _, _ := Snapshot(target)
+		if c := Cast(attacker, skill, target); c != code.OK {
+			t.Fatalf("施法返回 %d", c)
+		}
+		frames := Tick()
+		hp, _, alive, ok := Snapshot(target)
+		snap := SnapshotOf(target)
+		if !ok || snap == nil || snap.Hp != hp || snap.Dead == alive || alive != (i == 0) {
+			t.Fatalf("结算和快照不一致 hp=%d alive=%t snap=%v", hp, alive, snap)
+		}
+		for _, uid := range []int64{attacker, target, viewer} {
+			frame, ok := frameOf(frames, uid)
+			if !ok {
+				t.Fatalf("观察者 %d 缺帧", uid)
+			}
+			hits := toProto(frame).Hits
+			if len(hits) != 1 {
+				t.Fatalf("观察者 %d 命中数=%d", uid, len(hits))
+			}
+			hit := hits[0]
+			if hit.SourceUid != attacker || hit.TargetUid != target || hit.SkillId != skill || hit.TargetHp != hp || hit.Dead == alive || hit.Amount <= 0 || max(int32(0), hpBefore-hit.Amount) != hp {
+				t.Fatalf("观察者 %d 结算前后 %d -> %d 命中=%v", uid, hpBefore, hp, hit)
+			}
+		}
+	}
+}

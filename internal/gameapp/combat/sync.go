@@ -183,7 +183,7 @@ func readSnap(uid int64) (Snap, bool) {
 
 // pushSnap 沿观众进场时记下的网关路径推 onCombatSnapshot。没有连接则跳过。
 func pushSnap(sender cfacade.IActor, viewer int64, snap Snap) {
-	// 批量模式仅在禁战主城启用，角色的出现和消失由场景消息同步。
+	// 批量观察者通过场景协议同步单位出现和消失，战斗合批还附带属性快照。
 	if world.UsesAOIBatch(viewer) {
 		return
 	}
@@ -191,17 +191,31 @@ func pushSnap(sender cfacade.IActor, viewer int64, snap Snap) {
 	if !ok || path == "" || sender == nil {
 		return
 	}
+	pomelo.PushWithUID(sender, path, viewer, "onCombatSnapshot", snapshotProto(snap))
+}
+
+// SnapshotOf 把可见单位的当前战斗外观复制到批量协议，离场的单位返回空。
+func SnapshotOf(uid int64) *protocol.CombatSnapshot {
+	snap, ok := readSnap(uid)
+	if !ok {
+		return nil
+	}
+	return snapshotProto(snap)
+}
+
+// snapshotProto 供单条和批量推送共用同一套属性转换。
+func snapshotProto(snap Snap) *protocol.CombatSnapshot {
 	buffs := make([]*protocol.CombatBuff, 0, len(snap.Buffs))
 	for _, b := range snap.Buffs {
 		buffs = append(buffs, &protocol.CombatBuff{Id: b.ID, Stacks: b.Stacks, ExpireAt: b.ExpireAt})
 	}
-	pomelo.PushWithUID(sender, path, viewer, "onCombatSnapshot", &protocol.CombatSnapshot{
+	return &protocol.CombatSnapshot{
 		Uid: snap.UID, Hp: snap.HP, MaxHp: snap.MaxHP, Attack: snap.Attack, Defense: snap.Defense,
 		Dead: snap.Dead, Buffs: buffs,
 		CritRate: snap.CritRate, CritDamage: snap.CritDamage, Penetrate: snap.Penetrate,
 		DodgeRate: snap.DodgeRate, HitRate: snap.HitRate,
 		DamageBonus: snap.DamageBonus, DamageReduction: snap.DamageReduction, Lifesteal: snap.Lifesteal,
-	})
+	}
 }
 
 // pushGone 推 onCombatGone。自己不会收到自己的消失。
