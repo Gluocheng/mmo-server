@@ -119,3 +119,7 @@ go run ./gameconfig/cmd/import -profile configs/mmo-cluster.json
 - **注释**：导出函数/类型、业务常量、非显而易见分支、副作用（事务/双下发）用**中文**注释，风格对齐 `internal/persistence/tx.go`。不写废话注释，不整仓补注释。
 - **格式化**：交付前只 `gofmt -w` 本次改动的 `.go` 文件，禁止 `go fmt ./...`。
 - **行为准则**（karpathy.md）：先想后写、保持最小实现、外科手术式改动、以可验证目标驱动。修改前显式陈述假设，不确定就问。
+
+## Git 提交署名
+
+遵循根目录 AGENTS.md 的提交署名规则。提交前移除自动生成的 AI 联合署名和生成标记。

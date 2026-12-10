@@ -86,3 +86,4 @@ GM 管理流: `HTTP POST → gm 进程 → NATS ClusterPacket → game ActorGM �
 - 为公开 API 编写文档
 - 项目约定变更时更新本文件
 - 压测满足用例验收条件后，直接把 `docs/plans/load-test.md` 总览中对应项的压测状态更新为「通过」，并记录实测结果。
+- Git 提交禁止添加 Cursor、Claude、Codex 等 AI 工具的联合署名或生成标记。创建或修订提交时检查最终提交说明，移除工具自动追加的 AI 署名（如 `Co-authored-by`，不区分大小写）。人工协作者的署名按实际贡献保留。
