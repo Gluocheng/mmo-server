@@ -1,0 +1,81 @@
+syntax = "proto3";
+
+package mmo.protocol.v1;
+
+option go_package = "github.com/example/mmo-server/internal/protocolpb/gen;protocolpb";
+
+import "mail.proto";
+
+// 投递范围由 GM 路由确定，操作人由 HTTP 鉴权注入。
+message GmMailSendRequest {
+  string request_id = 1;
+  int64 player_id = 2;
+  string title = 3;
+  string content = 4;
+  string sender = 5;
+  int32 days = 6;
+  repeated MailItem items = 7;
+  string operator = 8;
+}
+
+message GmMailSendResponse {
+  int64 mail_id = 1;
+  int64 player_mail_id = 2;
+  int64 job_id = 3;
+}
+
+message GmMailQueryRequest {
+  int64 job_id = 1;
+  int64 player_id = 2;
+  int32 page = 3;
+  int32 page_size = 4;
+}
+
+message GmMailJobResponse {
+  int64 job_id = 1;
+  int64 mail_id = 2;
+  int64 total = 3;
+  int64 success = 4;
+  int64 failed = 5;
+  string status = 6;
+  string last_error = 7;
+  int32 retries = 8;
+  int64 created_at = 9;
+  int64 updated_at = 10;
+}
+
+// 时间戳采用 Unix 秒。
+message GmMailView {
+  int64 mail_id = 1;
+  string request_id = 2;
+  string mail_type = 3;
+  string sender = 4;
+  string title = 5;
+  string content = 6;
+  int64 created_at = 7;
+  int64 expire_at = 8;
+  repeated MailItem items = 9;
+  int64 job_id = 10;
+  int64 player_id = 11;
+  int64 player_mail_id = 12;
+  string source = 13;
+}
+
+message GmMailListResponse {
+  int64 total = 1;
+  repeated GmMailView list = 2;
+}
+
+message GmMailClaimView {
+  int64 id = 1;
+  int64 player_id = 2;
+  int64 mail_id = 3;
+  int64 player_mail_id = 4;
+  string items = 5;
+  int64 created_at = 6;
+}
+
+message GmMailClaimsResponse {
+  int64 total = 1;
+  repeated GmMailClaimView list = 2;
+}

@@ -1,6 +1,8 @@
 package gm
 
 import (
+	"context"
+
 	cfacade "github.com/cherry-game/cherry/facade"
 	clog "github.com/cherry-game/cherry/logger"
 	"github.com/cherry-game/cherry/net/parser/pomelo"
@@ -9,6 +11,8 @@ import (
 // ActorGM GM 根 Actor（AliasID: gm），按 domain 创建子 Actor。
 type ActorGM struct {
 	pomelo.ActorBase
+	stopMail context.CancelFunc
+	mailDone chan struct{}
 }
 
 func (p *ActorGM) AliasID() string {
@@ -21,6 +25,8 @@ func (p *ActorGM) OnFindChild(msg *cfacade.Message) (cfacade.IActor, bool) {
 	var childActor cfacade.IActor
 	var err error
 	switch childID {
+	case "mail":
+		childActor, err = p.Child().Create(childID, &actorGMMail{})
 	case "config":
 		childActor, err = p.Child().Create(childID, &actorGMConfig{})
 	case "account":

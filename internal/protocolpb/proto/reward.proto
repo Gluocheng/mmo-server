@@ -49,6 +49,8 @@ message RewardTakeResponse {
 
 // RewardDeliverRequest 击杀奖励发放请求（combat/reward → bag 跨 Actor）。
 message RewardDeliverRequest {
+  // 同一笔击杀奖励跨 Actor 重试时复用。
+  string business_id = 5;
   int64 player_id = 1 [json_name = "playerId"];
   int32 item_id = 2 [json_name = "itemId"];
   int32 count = 3 [json_name = "count"];

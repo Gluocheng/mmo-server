@@ -39,6 +39,7 @@ type actorBag struct {
 	playerID     int64             // 当前服务的角色 id（懒加载时确定）
 	bags         map[int32]*memBag // bagType -> 内存背包
 	sheet        *equip.Sheet      // 穿着内存。与背包格子同属本 Actor，单线程读写
+	pending      *bagGrant         // 提交回执丢失时，先核对发奖凭证再操作背包
 	offlineTimer uint64            // 离线卸载倒计时定时器 id，0 表示无
 }
 
@@ -57,7 +58,7 @@ func (p *actorBag) OnInit() {
 	p.Remote().Register("grant", p.grant)
 	p.Remote().Register("deduct", p.deduct)
 	p.Remote().Register("rewardDeliver", p.rewardDeliver)
-	p.Remote().Register("rewardClaim", p.rewardClaim)
+	p.Remote().Register("mailTake", p.mailTake)
 	p.Remote().Register("equipApply", p.equipApply)
 	p.Remote().Register("equipEnhance", p.equipEnhance)
 	p.Remote().Register("equipState", p.equipState)
@@ -78,6 +79,9 @@ func (p *actorBag) playerIDFromSession(session *cproto.Session) (int64, bool) {
 
 // ensureBag 懒加载指定背包到内存。角色切换（playerID 变化）时整体清空重载。
 func (p *actorBag) ensureBag(playerID int64, bagType int32) (*memBag, error) {
+	if err := p.resolvePending(); err != nil {
+		return nil, err
+	}
 	if p.bags == nil {
 		p.bags = make(map[int32]*memBag)
 	}
@@ -89,18 +93,26 @@ func (p *actorBag) ensureBag(playerID int64, bagType int32) (*memBag, error) {
 	if ok {
 		return mb, nil
 	}
-	rsp, err := persistence.LoadBagFromDB(context.Background(), p.playerID, bagType)
+	mb, err := loadMemBag(context.Background(), playerID, bagType)
+	if err == nil {
+		p.bags[bagType] = mb
+	}
+	return mb, err
+}
+
+// loadMemBag 使用调用方的事务读取未预热的背包，避免额外占用连接。
+func loadMemBag(ctx context.Context, playerID int64, bagType int32) (*memBag, error) {
+	rsp, err := persistence.LoadBagFromDB(ctx, playerID, bagType)
 	if err != nil {
 		return nil, err
 	}
-	mb = newMemBag()
+	mb := newMemBag()
 	for _, it := range rsp.Items {
 		if it == nil {
 			continue
 		}
 		mb.slots[it.Slot] = memSlot{itemID: it.ItemId, count: it.Count, level: it.EnhanceLevel}
 	}
-	p.bags[bagType] = mb
 	return mb, nil
 }
 
@@ -116,9 +128,18 @@ func (p *actorBag) cancelOffline() {
 func (p *actorBag) offline() {
 	p.flushDirty()
 	p.cancelOffline()
+	p.scheduleUnload()
+}
+
+// scheduleUnload 发奖结果暂时无法核实时延迟卸载，保留待核对副本。
+func (p *actorBag) scheduleUnload() {
 	p.offlineTimer = p.Timer().AddOnce(offlineUnloadAfter(), func() {
 		p.offlineTimer = 0
 		p.flushDirty()
+		if p.pending != nil {
+			p.scheduleUnload()
+			return
+		}
 		if p.sheet != nil {
 			p.sheet.Unload()
 			p.sheet = nil
@@ -130,6 +151,9 @@ func (p *actorBag) offline() {
 
 // invalidate 外部路径直写 DB 后失效本角色内存，下次操作懒加载重读。
 func (p *actorBag) invalidate() {
+	if p.resolvePending() != nil {
+		return
+	}
 	p.bags = make(map[int32]*memBag)
 	p.playerID = 0
 	p.cancelOffline()
@@ -143,6 +167,9 @@ func (p *actorBag) flush() {
 // load 进场预热：把该角色拥有物品的全部背包装进内存。失败退化为懒加载（首次操作再读）。
 // 无参版本供 player enter 后 fire-and-forget；带 BagLoadRequest 时以请求里的 playerID 为准。
 func (p *actorBag) load(req *protocol.BagLoadRequest) {
+	if p.resolvePending() != nil {
+		return
+	}
 	playerID := int64(0)
 	if req != nil {
 		playerID = req.PlayerId
@@ -268,80 +295,6 @@ func (p *actorBag) pushBagChange(bag *protocol.BagListResponse) bool {
 	return true
 }
 
-// rewardDeliver 击杀奖励发放（在线改内存）。整份放不下则写待领取，放得进则进内存背包并推 onBagChange。
-func (p *actorBag) rewardDeliver(req *protocol.RewardDeliverRequest) (*protocol.RewardDeliverResponse, int32) {
-	if req == nil || req.PlayerId < 1 || req.ItemId < 1 || req.Count < 1 {
-		return nil, code.BagItemInvalid
-	}
-	bagType, err := memResolveBagType(req.ItemId)
-	if err != nil {
-		return nil, bagErrorCode(err)
-	}
-	mb, err := p.ensureBag(req.PlayerId, bagType)
-	if err != nil {
-		return nil, code.BagLoadFail
-	}
-	rsp := &protocol.RewardDeliverResponse{BagType: bagType}
-	if mb.itemRoom(bagType, req.ItemId) < req.Count {
-		claimID, err := persistence.CreateKillClaim(context.Background(), req.PlayerId, req.ItemId, req.Count, req.MonsterId)
-		if err != nil {
-			clog.Warnf("reward deliver claim fail player_id=%d err=%v", req.PlayerId, err)
-			return nil, code.BagLoadFail
-		}
-		rsp.Placed = false
-		rsp.ClaimId = claimID
-		return rsp, code.OK
-	}
-	if err := mb.add(bagType, req.ItemId, req.Count); err != nil {
-		return nil, bagErrorCode(err)
-	}
-	p.cancelOffline()
-	rsp.Placed = true
-	rsp.Bag = mb.toProto(bagType)
-	p.pushBagChange(rsp.Bag)
-	return rsp, code.OK
-}
-
-// rewardClaim 领取待领取（在线改内存）。背包仍满返回 ErrBagFull；否则删除待领取并进内存背包。
-func (p *actorBag) rewardClaim(req *protocol.RewardClaimRequest) (*protocol.RewardClaimResponse, int32) {
-	if req == nil || req.PlayerId < 1 || req.ClaimId < 1 {
-		return nil, code.BagItemInvalid
-	}
-	row, err := persistence.GetRewardClaim(context.Background(), req.PlayerId, req.ClaimId)
-	if err != nil {
-		if errors.Is(err, persistence.ErrRewardClaimMissing) {
-			return nil, code.ItemNotFound
-		}
-		clog.Warnf("reward claim lookup player_id=%d claim=%d err=%v", req.PlayerId, req.ClaimId, err)
-		return nil, code.BagLoadFail
-	}
-	bagType, err := memResolveBagType(row.ItemID)
-	if err != nil {
-		return nil, bagErrorCode(err)
-	}
-	mb, err := p.ensureBag(req.PlayerId, bagType)
-	if err != nil {
-		return nil, code.BagLoadFail
-	}
-	if mb.itemRoom(bagType, row.ItemID) < row.Count {
-		return nil, code.BagFull
-	}
-	if err := mb.add(bagType, row.ItemID, row.Count); err != nil {
-		return nil, bagErrorCode(err)
-	}
-	if err := persistence.DeleteRewardClaim(context.Background(), req.PlayerId, req.ClaimId); err != nil {
-		if errors.Is(err, persistence.ErrRewardClaimMissing) {
-			return nil, code.ItemNotFound
-		}
-		clog.Warnf("reward claim delete player_id=%d claim=%d err=%v", req.PlayerId, req.ClaimId, err)
-		return nil, code.BagLoadFail
-	}
-	p.cancelOffline()
-	bag := mb.toProto(bagType)
-	p.pushBagChange(bag)
-	return &protocol.RewardClaimResponse{BagType: bagType, Bag: bag}, code.OK
-}
-
 // bagErrorCode 把内存背包错误映射为业务码（与 actor_bag.go respondBagError 一致）。
 func bagErrorCode(err error) int32 {
 	switch {
@@ -375,44 +328,50 @@ func (p *actorBag) peekEquipDirty() ([]persistence.EquipRow, bool) {
 	return out, dirty
 }
 
-func (p *actorBag) flushDirty() {
-	if p.playerID < 1 {
-		return
-	}
+// bagDiffs 汇总待持久化的槽位，发奖和常规刷盘共用。
+func bagDiffs(bags map[int32]*memBag) []persistence.BagDiff {
 	var diffs []persistence.BagDiff
-	var dirtyBags []*memBag
-	if p.bags != nil {
-		for bagType, mb := range p.bags {
-			if !mb.dirty() {
-				continue
-			}
-			upserts, removes := mb.diff()
-			up := make([]persistence.BagSlotChange, 0, len(upserts))
-			for slot, s := range upserts {
-				up = append(up, persistence.BagSlotChange{Slot: slot, ItemID: s.itemID, Count: s.count, Level: s.level})
-			}
-			diffs = append(diffs, persistence.BagDiff{BagType: bagType, Upserts: up, Removes: removes})
-			dirtyBags = append(dirtyBags, mb)
+	for bagType, mb := range bags {
+		if !mb.dirty() {
+			continue
+		}
+		upserts, removes := mb.diff()
+		up := make([]persistence.BagSlotChange, 0, len(upserts))
+		for slot, s := range upserts {
+			up = append(up, persistence.BagSlotChange{Slot: slot, ItemID: s.itemID, Count: s.count, Level: s.level})
+		}
+		diffs = append(diffs, persistence.BagDiff{BagType: bagType, Upserts: up, Removes: removes})
+	}
+	return diffs
+}
+
+// ackFlush 确认本轮已提交的全部背包和穿着变更。
+func (p *actorBag) ackFlush() {
+	for _, mb := range p.bags {
+		if mb.dirty() {
+			mb.clearTouched()
 		}
 	}
-	worn, equipDirty := p.peekEquipDirty()
-	if len(diffs) == 0 && !equipDirty {
+	if p.sheet != nil {
+		p.sheet.AckDirty()
+	}
+}
+
+// flushDirty 常规刷盘前先排除上一次发奖提交结果未知的情况。
+func (p *actorBag) flushDirty() {
+	if err := p.resolvePending(); err != nil || p.playerID < 1 {
 		return
 	}
-	rows := make([]persistence.EquipRow, 0, len(worn))
-	for _, row := range worn {
-		rows = append(rows, persistence.EquipRow{SlotID: row.SlotID, ItemID: row.ItemID, Level: row.Level})
+	diffs := bagDiffs(p.bags)
+	rows, equipDirty := p.peekEquipDirty()
+	if len(diffs) == 0 && !equipDirty {
+		return
 	}
 	if err := persistence.FlushPlayer(context.Background(), p.playerID, diffs, rows, equipDirty); err != nil {
 		clog.Warnf("bag flush fail player_id=%d err=%v", p.playerID, err)
 		return
 	}
-	for _, mb := range dirtyBags {
-		mb.clearTouched()
-	}
-	if equipDirty {
-		p.sheet.AckDirty()
-	}
+	p.ackFlush()
 }
 
 // list 返回指定背包内容；bag_type 必填。

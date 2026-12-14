@@ -54,6 +54,7 @@ func (p *ActorCombats) broadcast() {
 			hits = append(hits, reward.Hurt{UID: h.UID, PlayerID: h.PlayerID, Damage: h.Damage, At: h.At})
 		}
 		reward.Apply(p, reward.Kill{
+			EventID:    kill.EventID,
 			MonsterUID: kill.MonsterUID, TemplateID: kill.TemplateID,
 			SceneID: kill.SceneID, Line: kill.Line, LastHit: kill.LastHit, Hits: hits,
 		})

@@ -18,6 +18,9 @@ func autoMigrateModels(db *gorm.DB) error {
 		&model.GMOpLog{},
 		&model.GMUser{},
 		&model.RewardClaim{},
+		&model.Mail{}, &model.MailAttachment{}, &model.PlayerMail{},
+		&model.MailDeliveryJob{}, &model.MailDeliveryTarget{},
+		&model.MailClaimLog{}, &model.KillDelivery{},
 		&model.PlayerEquipment{},
 	); err != nil {
 		return err

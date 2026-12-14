@@ -120,6 +120,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/gm/account/unmute", a.requireAuth(a.handleAccountUnmute))
 	mux.HandleFunc("/gm/world/online", a.requireAuth(a.handleWorldOnline))
 	mux.HandleFunc("/gm/notice", a.requireAuth(a.handleNotice))
+	a.registerMailRoutes(mux)
 	mux.HandleFunc("/gm/time", a.requireAuth(a.handleTime))
 	mux.HandleFunc("/gm/maintenance", a.requireAuth(a.handleMaintenance))
 	mux.Handle("/", spaHandler())

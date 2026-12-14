@@ -1,6 +1,7 @@
 package combat
 
 import (
+	"crypto/rand"
 	"math"
 	"sort"
 	"sync"
@@ -193,6 +194,7 @@ type Hurt struct {
 
 // KillSnap 是一只怪物死亡时的伤害榜。复活前已经从单位上清掉。
 type KillSnap struct {
+	EventID    string // 死亡时生成，重放沿用，复活后再次死亡重新生成。
 	MonsterUID int64  // 死亡的怪物实例
 	TemplateID int32  // 怪物模板，用来查击杀奖励
 	SceneID    int32  // 死亡时所在地图
@@ -675,6 +677,7 @@ func snapKill(uid int64, u *unit) KillSnap {
 	}
 	sort.Slice(hits, func(i, j int) bool { return hits[i].UID < hits[j].UID })
 	return KillSnap{
+		EventID:    rand.Text(),
 		MonsterUID: uid, TemplateID: u.templateID, SceneID: u.sceneID, Line: u.line,
 		LastHit: u.lastHit, Hits: hits,
 	}

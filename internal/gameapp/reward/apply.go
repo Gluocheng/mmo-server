@@ -2,12 +2,14 @@ package reward
 
 import (
 	"context"
+	"fmt"
 
 	cfacade "github.com/cherry-game/cherry/facade"
 	clog "github.com/cherry-game/cherry/logger"
 	"github.com/cherry-game/cherry/net/parser/pomelo"
 	gcruntime "github.com/example/mmo-server/gameconfig/pkg/runtime"
 	"github.com/example/mmo-server/internal/code"
+	"github.com/example/mmo-server/internal/gameapp/mail"
 	"github.com/example/mmo-server/internal/gameapp/world"
 	"github.com/example/mmo-server/internal/gtime"
 	"github.com/example/mmo-server/internal/persistence"
@@ -24,6 +26,7 @@ type Hurt struct {
 
 // Kill 是一只怪物死亡时抄下的伤害榜。
 type Kill struct {
+	EventID    string // 同一死亡快照的所有投递重试复用。
 	MonsterUID int64
 	TemplateID int32
 	SceneID    int32
@@ -34,7 +37,7 @@ type Kill struct {
 
 // Apply 按队伍名单和是否还在本线发奖，并推 onKillSettle。推送失败不回滚已经进包或待领取的记录。
 func Apply(sender cfacade.IActor, kill Kill) {
-	if kill.MonsterUID < 1 || len(kill.Hits) == 0 {
+	if kill.EventID == "" || kill.MonsterUID < 1 || len(kill.Hits) == 0 {
 		return
 	}
 	now := gtime.Now().UnixMilli()
@@ -57,15 +60,15 @@ func Apply(sender cfacade.IActor, kill Kill) {
 		if !f.OnLine {
 			continue
 		}
-		items := grantKinds(sender, f, kill.TemplateID, out)
+		items := grantKinds(sender, f, kill.EventID, kill.TemplateID, out)
 		pushSettle(sender, f.UID, kill, out, items)
 	}
 }
 
 // grantKinds 按参与奖、名次和最后一击查奖励表并发放。
-// 配表没有这一行就跳过。进了背包的种类记下来，稍后推 onBagChange；放不下的整份进待领取。
+// 配表没有这一行就跳过。放不下的整份进永久奖励邮件。
 // 在线改经 bag Actor 内存（含容量判断），离线直写 DB。
-func grantKinds(sender cfacade.IActor, f Fighter, monsterID int32, out Outcome) []*protocol.KillRewardItem {
+func grantKinds(sender cfacade.IActor, f Fighter, eventID string, monsterID int32, out Outcome) []*protocol.KillRewardItem {
 	var kinds []string
 	if out.Solo[f.UID] {
 		kinds = append(kinds, "solo")
@@ -97,13 +100,15 @@ func grantKinds(sender cfacade.IActor, f Fighter, monsterID int32, out Outcome) 
 		if f.PlayerID < 1 {
 			continue
 		}
+		// 同一死亡事件可能为同一角色发放多种相同道具，按奖励种类区分。
+		key := fmt.Sprintf("%s:%d:%s", eventID, f.PlayerID, kind)
 		if online {
-			if item := deliverOnline(sender, f, def.ItemID, def.Count, monsterID); item != nil {
+			if item := deliverOnline(sender, f, key, def.ItemID, def.Count, monsterID); item != nil {
 				items = append(items, item)
 			}
 			continue
 		}
-		got, err := persistence.DeliverKillItem(context.Background(), f.PlayerID, def.ItemID, def.Count, monsterID)
+		got, err := persistence.DeliverKillItem(context.Background(), key, f.PlayerID, def.ItemID, def.Count, monsterID)
 		if err != nil {
 			clog.Warnf("kill reward uid=%d player=%d kind=%s err=%v", f.UID, f.PlayerID, kind, err)
 			continue
@@ -115,29 +120,34 @@ func grantKinds(sender cfacade.IActor, f Fighter, monsterID int32, out Outcome) 
 	return items
 }
 
-// deliverOnline 在线发放：CallWait 到 bag Actor 改内存并同步拿回结果。框架码（超时/未找到）降级直写 DB。
-func deliverOnline(sender cfacade.IActor, f Fighter, itemID, count, monsterID int32) *protocol.KillRewardItem {
-	req := &protocol.RewardDeliverRequest{
-		PlayerId: f.PlayerID, ItemId: itemID, Count: count, MonsterId: monsterID,
-	}
+// deliverOnline 超时后以同一业务号尝试投信，避免绕过在线背包写库。迟到的请求会读到已提交的去向。
+func deliverOnline(sender cfacade.IActor, f Fighter, key string, itemID, count, monsterID int32) *protocol.KillRewardItem {
+	req := &protocol.RewardDeliverRequest{BusinessId: key, PlayerId: f.PlayerID, ItemId: itemID, Count: count, MonsterId: monsterID}
 	var rsp protocol.RewardDeliverResponse
 	rc := sender.CallWait(cfacade.NewChildPath(sender.App().NodeID(), "bag", f.UID), "rewardDeliver", req, &rsp)
-	if rc == code.OK {
-		return &protocol.KillRewardItem{ItemId: itemID, Count: count, Pending: !rsp.Placed}
+	if rc != code.OK {
+		if rc >= 40000 {
+			clog.Warnf("kill reward key=%s rc=%d", key, rc)
+			return nil
+		}
+		got, err := persistence.DeliverKillOnce(context.Background(), key, f.PlayerID, itemID, count, monsterID, func(context.Context) (int32, error) {
+			return 0, persistence.ErrBagFull
+		})
+		if err != nil {
+			clog.Warnf("kill reward fallback key=%s rc=%d err=%v", key, rc, err)
+			return nil
+		}
+		rsp.Placed, rsp.ClaimId = got.Placed, got.ClaimID
 	}
-	if rc >= 40000 {
-		clog.Warnf("kill reward in-memory fail uid=%d player=%d rc=%d", f.UID, f.PlayerID, rc)
-		return nil
+	if rsp.Bag != nil {
+		if path, ok := world.AgentPath(f.UID); ok {
+			pomelo.PushWithUID(sender, path, f.UID, "onBagChange", rsp.Bag)
+		}
 	}
-	clog.Warnf("kill reward in-memory framework fail uid=%d rc=%d, fallback to db", f.UID, rc)
-	got, err := persistence.DeliverKillItem(context.Background(), f.PlayerID, itemID, count, monsterID)
-	if err != nil {
-		clog.Warnf("kill reward fallback uid=%d player=%d err=%v", f.UID, f.PlayerID, err)
-		return nil
+	if !rsp.Placed && rsp.ClaimId > 0 {
+		mail.Notify(sender, f.UID, f.PlayerID, rsp.ClaimId)
 	}
-	// 直写 DB 成功；失效内存让下次操作懒加载重读，避免与 DB 分叉。
-	sender.Call(cfacade.NewChildPath(sender.App().NodeID(), "bag", f.UID), "invalidate", nil)
-	return &protocol.KillRewardItem{ItemId: itemID, Count: count, Pending: !got.Placed}
+	return &protocol.KillRewardItem{ItemId: itemID, Count: count, Pending: !rsp.Placed}
 }
 
 // pushSettle 把这次击杀的归类、名次和自己拿到的道具推给该玩家。没有网关路径时不推。

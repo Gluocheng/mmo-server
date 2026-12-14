@@ -8,6 +8,16 @@ import (
 // 以下为生成类型别名，业务仍从 internal/protocol 引用，便于与架构约定对齐。
 
 type (
+	MailItem              = pb.MailItem
+	MailInfo              = pb.MailInfo
+	MailListRequest       = pb.MailListRequest
+	MailListResponse      = pb.MailListResponse
+	MailRequest           = pb.MailRequest
+	MailSummary           = pb.MailSummary
+	MailTakeInternal      = pb.MailTakeInternal
+	MailTakeResult        = pb.MailTakeResult
+	MailBatchResponse     = pb.MailBatchResponse
+	MailDeleteResponse    = pb.MailDeleteResponse
 	StringKeyValue        = pb.StringKeyValue
 	CodeOnly              = pb.CodeOnly
 	EnterGameRequest      = pb.EnterGameRequest

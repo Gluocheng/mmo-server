@@ -15,6 +15,7 @@ import (
 	"github.com/example/mmo-server/internal/gameapp/config"
 	"github.com/example/mmo-server/internal/gameapp/equip"
 	"github.com/example/mmo-server/internal/gameapp/gm"
+	"github.com/example/mmo-server/internal/gameapp/mail"
 	"github.com/example/mmo-server/internal/gameapp/party"
 	"github.com/example/mmo-server/internal/gameapp/player"
 	"github.com/example/mmo-server/internal/gameapp/reward"
@@ -34,6 +35,11 @@ func Run(profileFilePath, nodeID string) {
 	nodecfg.ApplyCallTimeout(app)
 	app.SetSerializer(cserializer.NewProtobuf())
 	mustLoadGameConfig()
+	// 开放路由前完成旧待领记录迁移，校验失败时阻止新旧入口并行发奖。
+	if err := persistence.MigrateRewardMails(context.Background()); err != nil {
+		panic("迁移待领奖励失败: " + err.Error())
+	}
+	app.AddActors(&mail.ActorMails{})
 	app.AddActors(&player.ActorPlayers{})
 	app.AddActors(&party.ActorParties{})
 	app.AddActors(&chat.ActorChats{})

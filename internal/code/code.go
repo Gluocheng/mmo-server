@@ -64,6 +64,13 @@ const (
 	EquipSlotInvalid    int32 = 40067 // 部位不存在，或不属于这件道具的部位组
 	EquipLevelMax       int32 = 40068 // 装备已经是 10 级
 	EquipNotWorn        int32 = 40069 // 没有穿在身上，不能强化
+	MailInvalid         int32 = 40070 // 参数或附件无效
+	MailMissing         int32 = 40071 // 邮件不存在、已删除或归属错误
+	MailExpired         int32 = 40072 // 已过期
+	MailClaimed         int32 = 40073 // 已领取
+	MailPending         int32 = 40074 // 附件待领取，禁止删除
+	MailConflict        int32 = 40075 // 同一业务号对应不同请求
+	MailFailed          int32 = 40076 // 邮件操作失败
 )
 
 func IsFail(c int32) bool {

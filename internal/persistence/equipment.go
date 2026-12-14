@@ -94,10 +94,42 @@ func FlushPlayer(ctx context.Context, playerID int64, diffs []BagDiff, worn []Eq
 	if err != nil {
 		return err
 	}
-	for _, diff := range diffs {
-		invalidateBagCache(ctx, playerID, diff.BagType)
-	}
+	// 邮件和击杀奖励还要写领取凭证，外层提交前删缓存会让旧数据回填。
+	AfterCommit(ctx, func(commitCtx context.Context) {
+		for _, diff := range diffs {
+			invalidateBagCache(commitCtx, playerID, diff.BagType)
+		}
+	})
 	return nil
+}
+
+// BagGrantCommitted 在提交回执丢失时锁读发奖凭证，等待原事务结束。
+// 邮件按收件记录查，击杀按业务号查。确认入包后补做可能漏掉的缓存失效。
+func BagGrantCommitted(ctx context.Context, playerID, playerMailID int64, businessID string, diffs []BagDiff) (bool, error) {
+	var committed bool
+	err := WithinTx(ctx, func(txCtx context.Context) error {
+		tx := DBFromContext(txCtx).WithContext(txCtx).Clauses(clause.Locking{Strength: "UPDATE"})
+		if playerMailID > 0 {
+			var row model.PlayerMail
+			if err := tx.Where("player_id = ? AND id = ?", playerID, playerMailID).Take(&row).Error; err != nil {
+				return err
+			}
+			committed = row.ClaimedAt != nil
+			return nil
+		}
+		var row model.KillDelivery
+		if err := tx.Where("business_id = ? AND player_id = ?", businessID, playerID).Limit(1).Find(&row).Error; err != nil {
+			return err
+		}
+		committed = row.Placed
+		return nil
+	})
+	if err == nil && committed {
+		for _, diff := range diffs {
+			invalidateBagCache(ctx, playerID, diff.BagType)
+		}
+	}
+	return committed, err
 }
 
 // BagDiff 是一个背包类型这一次要落库的变更。

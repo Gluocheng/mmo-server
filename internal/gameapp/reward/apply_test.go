@@ -9,6 +9,7 @@ import (
 	"github.com/example/mmo-server/internal/persistence"
 )
 
+// 同一死亡快照重放，参与奖、排名奖与尾刀奖各入包一次。
 func TestApplySoloStacksRankAndLastHit(t *testing.T) {
 	gdb := persistence.UseMemoryDBForTest(t)
 	if err := gcruntime.SeedDemoItems(context.Background(), gdb); err != nil {
@@ -22,10 +23,12 @@ func TestApplySoloStacksRankAndLastHit(t *testing.T) {
 	world.Place(1, "gate.user", 4, 1, 0, 0, 0)
 	t.Cleanup(func() { world.Leave(1) })
 
-	Apply(nil, Kill{
+	kill := Kill{EventID: "solo-1",
 		MonsterUID: 900, TemplateID: 2, SceneID: 4, Line: 1, LastHit: 1,
 		Hits: []Hurt{{UID: 1, PlayerID: 100, Damage: 10, At: 1}},
-	})
+	}
+	Apply(nil, kill)
+	Apply(nil, kill)
 	coin, err := persistence.GetBagByPlayerID(100, 3)
 	if err != nil {
 		t.Fatal(err)

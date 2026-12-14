@@ -136,6 +136,17 @@
       "file_path_format": "logs/gm.log"
     }
   },
+  "mail": {
+    "default_days": 30,
+    "reward_days": 7,
+    "max_items": 10,
+    "page_size": 20,
+    "take_batch": 50,
+    "delete_batch": 100,
+    "delivery_batch": 500,
+    "cleanup_minutes": 10,
+    "cleanup_batch": 500
+  },
   "mysql": {
     "dsn": "root:123456@tcp(host.docker.internal:3306)/mmo?charset=utf8mb4&parseTime=True&loc=Local",
     "config_dsn": "root:123456@tcp(host.docker.internal:3306)/mmo_cfg?charset=utf8mb4&parseTime=True&loc=Local",

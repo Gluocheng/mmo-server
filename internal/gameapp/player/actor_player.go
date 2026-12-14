@@ -26,9 +26,11 @@ import (
 
 type actorPlayer struct {
 	pomelo.ActorBase
+	currentPlayerID int64 // 仅由玩家 Actor 更新，过滤同一账号其他角色的通知。
 }
 
 func (p *actorPlayer) OnInit() {
+	p.Remote().Register("mailArrived", p.mailArrived)
 	p.Remote().Register("sessionClose", p.sessionClose)
 	p.Local().Register("select", p.selectPlayer)
 	p.Local().Register("create", p.createPlayer)
@@ -55,6 +57,7 @@ func (p *actorPlayer) sessionClose() {
 	broadcast.Forget(uid)
 	combat.Leave(uid)
 	p.Call(p.NewChildPath("bag", uid), "offline", nil)
+	p.Call(p.NewChildPath("mail", uid), "offline", nil)
 	p.Exit()
 	clog.Debugf("player actor exit uid=%d path=%s", uid, p.PathString())
 }
@@ -149,6 +152,7 @@ func (p *actorPlayer) enter(session *cproto.Session, req *protocol.EnterGameRequ
 	}
 	combat.Enter(session.Uid)
 	combat.SetPlayer(session.Uid, info.PlayerId)
+	p.currentPlayerID = info.PlayerId
 	p.Call(p.NewChildPath("bag", session.Uid), "equipAttach", &protocol.EquipStateRequest{PlayerId: info.PlayerId, Uid: session.Uid})
 	nearby, ids := nearbyProto(view.Nearby)
 	p.Response(session, &protocol.EnterGameResponse{
@@ -294,4 +298,25 @@ func (p *actorPlayer) move(session *cproto.Session, req *protocol.MoveRequest) {
 		return
 	}
 	p.Response(session, &emptypb.Empty{})
+}
+
+// mailArrived 在角色所属 Actor 内核对收件人，离线或已切换角色时由下次查询恢复。
+func (p *actorPlayer) mailArrived(req *protocol.MailTakeInternal) {
+	if req.GetPlayerId() <= 0 || req.PlayerId != p.currentPlayerID {
+		return
+	}
+	uid, _ := strconv.ParseInt(p.ActorID(), 10, 64)
+	path, ok := world.AgentPath(uid)
+	if !ok {
+		return
+	}
+	ctx := context.Background()
+	info, err := persistence.MailPreview(ctx, p.currentPlayerID, req.Id)
+	if err != nil {
+		return
+	}
+	pomelo.PushWithUID(p, path, uid, "onMailNew", info)
+	if summary, err := persistence.InboxSummary(ctx, p.currentPlayerID); err == nil {
+		pomelo.PushWithUID(p, path, uid, "onMailChange", summary)
+	}
 }

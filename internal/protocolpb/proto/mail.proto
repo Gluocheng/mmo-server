@@ -1,0 +1,57 @@
+syntax = "proto3";
+
+package mmo.protocol.v1;
+option go_package = "github.com/example/mmo-server/internal/protocolpb/gen;protocolpb";
+import "bag.proto";
+
+// 邮件中的附件只记录道具配置编号和数量。
+message MailItem {
+  int32 item_id = 1;
+  int32 count = 2;
+}
+
+// id 为角色收件记录编号。列表省略正文，所有时间为毫秒，0 表示尚未发生或永久。
+message MailInfo {
+  int64 id = 1;
+  string mail_type = 2;
+  string sender = 3;
+  string title = 4;
+  string content = 5;
+  int64 delivered_at = 6;
+  int64 expire_at = 7;
+  int64 read_at = 8;
+  int64 claimed_at = 9;
+  repeated MailItem items = 10;
+}
+
+// 以收件时间和编号组成下一页游标，首批均传零。
+message MailListRequest {
+  int64 before_time = 1;
+  int64 before_id = 2;
+}
+message MailListResponse {
+  repeated MailInfo mails = 1;
+  bool has_more = 2;
+}
+message MailRequest { int64 id = 1; }
+message MailSummary {
+  int64 unread = 1;
+  int64 pending = 2;
+}
+
+// 仅供 game 内部调用，角色标识来自已认证会话。
+message MailTakeInternal {
+  int64 player_id = 1;
+  int64 id = 2;
+}
+message MailTakeResult {
+  int64 id = 1;
+  int32 code = 2;
+  repeated BagListResponse bags = 3;
+}
+message MailBatchResponse {
+  repeated MailTakeResult results = 1;
+  repeated BagListResponse bags = 2;
+  bool has_more = 3;
+}
+message MailDeleteResponse { int64 deleted = 1; }
