@@ -11,7 +11,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	gcruntime "github.com/example/mmo-server/gameconfig/pkg/runtime"
 	"github.com/example/mmo-server/internal/code"
 	"github.com/example/mmo-server/internal/gtime"
 	"github.com/example/mmo-server/internal/persistence/model"
@@ -135,10 +134,9 @@ func sendMail(ctx context.Context, source string, req *pb.GmMailSendRequest, all
 	if out, c := replayGMMail(base, r, hash, source); out != nil || c != code.OK {
 		return out, c
 	}
-	for _, it := range r.Items {
-		if gcruntime.ValidateItemID(it.ItemId) != nil {
-			return nil, code.MailInvalid
-		}
+	// 仅对新发信应用当前配置，历史业务号在缩容后仍能重放。
+	if !mailAttachmentsFit(source, r) {
+		return nil, code.MailInvalid
 	}
 	out := new(pb.GmMailSendResponse)
 	err = WithinTx(ctx, func(tc context.Context) error {

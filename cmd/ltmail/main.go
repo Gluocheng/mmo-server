@@ -15,6 +15,7 @@ import (
 )
 
 var (
+	edges = flag.Bool("edges", false, "在独立测试角色上验证满包跳过和批量领取中断续领")
 	smoke = flag.Bool("smoke", false, "单独验证新信推送、红点和读删操作")
 	addr  = flag.String("addr", "gate-entry:10100", "网关地址")
 	gm    = flag.String("gm", "http://gm:9080", "GM 地址")
@@ -43,6 +44,9 @@ func main() {
 
 // run 固定账号，分开执行各用例也能复用同一组角色。
 func run() error {
+	if *edges {
+		return checkEdges()
+	}
 	if *smoke {
 		return checkInbox()
 	}

@@ -59,6 +59,7 @@ func (p *actorBag) OnInit() {
 	p.Remote().Register("deduct", p.deduct)
 	p.Remote().Register("rewardDeliver", p.rewardDeliver)
 	p.Remote().Register("mailTake", p.mailTake)
+	p.Remote().Register("mailBatch", p.mailBatch)
 	p.Remote().Register("equipApply", p.equipApply)
 	p.Remote().Register("equipEnhance", p.equipEnhance)
 	p.Remote().Register("equipState", p.equipState)

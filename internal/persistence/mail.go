@@ -18,6 +18,9 @@ import (
 // MailConfig 集中定义各入口共用的邮件生命周期与单批上限。
 type MailConfig struct {
 	DefaultDays, RewardDays, MaxItems, PageSize, TakeBatch, DeleteBatch, DeliveryBatch, CleanupMinutes, CleanupBatch int
+	CleanupRounds, ArchiveBatch, DiskWarnDays                                                                        int
+	ArchiveEnabled                                                                                                   bool
+	DiskFreeMB                                                                                                       int64
 }
 
 // MailSettings 读取节点配置，越界值回退到默认值，避免无界查询。
@@ -32,12 +35,20 @@ func MailSettings() MailConfig {
 		}
 		return n
 	}
-	return MailConfig{
+	cfg := MailConfig{
+		CleanupRounds: value("cleanup_rounds", 8, 100), ArchiveBatch: value("archive_batch", 200, 500),
 		DefaultDays: value("default_days", 30, 3650), RewardDays: value("reward_days", 7, 3650),
 		MaxItems: value("max_items", 10, 100), PageSize: value("page_size", 20, 100),
 		TakeBatch: value("take_batch", 50, 100), DeleteBatch: value("delete_batch", 100, 500),
 		DeliveryBatch: value("delivery_batch", 500, 2000), CleanupMinutes: value("cleanup_minutes", 10, 1440), CleanupBatch: value("cleanup_batch", 500, 2000),
 	}
+	if cprofile.Name() != "" {
+		c := cprofile.GetConfig("mail")
+		cfg.ArchiveEnabled = c.GetBool("archive_enabled", false)
+		cfg.DiskFreeMB = c.GetInt64("disk_free_mb", 0)
+		cfg.DiskWarnDays = value("disk_warn_days", 0, 3650)
+	}
+	return cfg
 }
 
 var (
@@ -128,8 +139,39 @@ func lockedMail(ctx context.Context, playerID, id int64) (model.PlayerMail, erro
 
 // ClaimMail 锁定收件记录，将入包、领取流水及邮件状态作为一个原子操作提交。
 func ClaimMail(ctx context.Context, playerID, id int64, apply func(context.Context, []model.MailAttachment) error) error {
+	return (*MailClaimBatch)(nil).Claim(ctx, playerID, id, apply)
+}
+
+// MailClaimBatch 在一次背包 Actor 调用中复用只读附件，绝不缓存角色的可领取状态。
+type MailClaimBatch struct {
+	items               map[int64][]model.MailAttachment
+	Lock, Flush, Commit time.Duration
+}
+
+// PrepareMailClaims 按角色批量读取不可变附件，锁行后仍用真实 mail_id 查找，缺失时回源。
+func PrepareMailClaims(ctx context.Context, playerID int64, ids []int64) (*MailClaimBatch, error) {
+	var rows []model.MailAttachment
+	err := DBFromContext(ctx).WithContext(ctx).Table("mail_attachments a").
+		Select("a.*").Joins("JOIN player_mails pm ON pm.mail_id = a.mail_id").
+		Where("pm.player_id = ? AND pm.id IN ?", playerID, ids).Order("a.id").Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	b := &MailClaimBatch{items: make(map[int64][]model.MailAttachment, len(ids))}
+	for _, r := range rows {
+		b.items[r.MailID] = append(b.items[r.MailID], r)
+	}
+	return b, nil
+}
+
+// Claim 每封都单独开启事务。单封入口传空批次，复用完全相同的校验和写入。
+func (b *MailClaimBatch) Claim(ctx context.Context, playerID, id int64, apply func(context.Context, []model.MailAttachment) error) error {
 	return WithinTx(ctx, func(txCtx context.Context) error {
+		start := time.Now()
 		row, err := lockedMail(txCtx, playerID, id)
+		if b != nil {
+			b.Lock += time.Since(start)
+		}
 		if err != nil {
 			return err
 		}
@@ -141,8 +183,13 @@ func ClaimMail(ctx context.Context, playerID, id int64, apply func(context.Conte
 		}
 		tx := DBFromContext(txCtx).WithContext(txCtx)
 		var items []model.MailAttachment
-		if err := tx.Where("mail_id = ?", row.MailID).Order("id").Find(&items).Error; err != nil {
-			return err
+		if b != nil {
+			items = b.items[row.MailID]
+		}
+		if len(items) == 0 {
+			if err := tx.Where("mail_id = ?", row.MailID).Order("id").Find(&items).Error; err != nil {
+				return err
+			}
 		}
 		if len(items) == 0 {
 			return ErrMailInvalid
@@ -155,6 +202,11 @@ func ClaimMail(ctx context.Context, playerID, id int64, apply func(context.Conte
 		data, err := json.Marshal(items)
 		if err != nil {
 			return err
+		}
+		// 在缓存失效回调之前记录提交完成时间，避免把 Redis 往返算入提交。
+		var commitStart time.Time
+		if b != nil {
+			AfterCommit(txCtx, func(context.Context) { b.Commit += time.Since(commitStart) })
 		}
 		if err := apply(txCtx, items); err != nil {
 			return err
@@ -173,7 +225,9 @@ func ClaimMail(ctx context.Context, playerID, id int64, apply func(context.Conte
 		if err := tx.Model(&row).Updates(changes).Error; err != nil {
 			return err
 		}
-		return tx.Create(&model.MailClaimLog{PlayerID: playerID, MailID: row.MailID, PlayerMailID: id, Items: string(data), CreatedAt: now}).Error
+		err = tx.Create(&model.MailClaimLog{PlayerID: playerID, MailID: row.MailID, PlayerMailID: id, Items: string(data), CreatedAt: now}).Error
+		commitStart = time.Now()
+		return err
 	})
 }
 
@@ -207,17 +261,8 @@ func DeleteMails(ctx context.Context, playerID, id int64) (int64, error) {
 	return n, err
 }
 
-// CleanupMail 分批移除到期收件记录。保留历史迁移映射和已投递凭证，防止重放。
+// CleanupMail 在固定截止时间内分批软删除，保留投递、领取和迁移凭证。
 func CleanupMail(ctx context.Context) error {
-	tx := DBFromContext(ctx).WithContext(ctx)
-	var ids []int64
-	now := gtime.Now()
-	q := tx.Model(&model.PlayerMail{}).Where("expire_at <= ? AND deleted_at IS NULL", now)
-	if err := q.Order("expire_at").Limit(MailSettings().CleanupBatch).Pluck("id", &ids).Error; err != nil {
-		return err
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	return tx.Model(&model.PlayerMail{}).Where("id IN ? AND expire_at <= ? AND deleted_at IS NULL", ids, now).Update("deleted_at", now).Error
+	_, err := cleanupExpiredMail(ctx, MailSettings(), gtime.Now())
+	return err
 }

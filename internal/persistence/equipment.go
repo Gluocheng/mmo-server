@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/example/mmo-server/internal/persistence/model"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -52,6 +53,20 @@ func FlushPlayer(ctx context.Context, playerID int64, diffs []BagDiff, worn []Eq
 		txDB := DBFromContext(txCtx).WithContext(txCtx)
 		for _, diff := range diffs {
 			for _, c := range diff.Upserts {
+				if c.PreviousCount > 0 {
+					// 已有堆叠直接更新，避免并发插入命中同一唯一索引的重复键检查。
+					// 原数量不符说明持久层与内存不一致，回滚整封，不能用副本覆盖新数据。
+					result := txDB.Model(&model.InventoryItem{}).
+						Where("player_id = ? AND bag_type = ? AND slot = ? AND item_id = ? AND enhance_level = ? AND count = ?", playerID, diff.BagType, c.Slot, c.ItemID, c.Level, c.PreviousCount).
+						UpdateColumn("count", c.Count)
+					if result.Error != nil {
+						return result.Error
+					}
+					if result.RowsAffected != 1 {
+						return gorm.ErrInvalidData
+					}
+					continue
+				}
 				if err := txDB.Clauses(clause.OnConflict{
 					Columns:   []clause.Column{{Name: "player_id"}, {Name: "bag_type"}, {Name: "slot"}},
 					DoUpdates: clause.AssignmentColumns([]string{"item_id", "count", "enhance_level"}),

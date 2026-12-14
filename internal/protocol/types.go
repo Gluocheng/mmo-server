@@ -15,6 +15,7 @@ type (
 	MailRequest           = pb.MailRequest
 	MailSummary           = pb.MailSummary
 	MailTakeInternal      = pb.MailTakeInternal
+	MailBatchInternal     = pb.MailBatchInternal
 	MailTakeResult        = pb.MailTakeResult
 	MailBatchResponse     = pb.MailBatchResponse
 	MailDeleteResponse    = pb.MailDeleteResponse

@@ -145,10 +145,15 @@
     "delete_batch": 100,
     "delivery_batch": 500,
     "cleanup_minutes": 10,
-    "cleanup_batch": 500
+    "cleanup_batch": 500,
+    "cleanup_rounds": 8,
+    "archive_enabled": false,
+    "archive_batch": 200,
+    "disk_free_mb": 0,
+    "disk_warn_days": 0
   },
   "mysql": {
-    "dsn": "root:123456@tcp(127.0.0.1:3306)/mmo?charset=utf8mb4&parseTime=True&loc=Local",
+    "dsn": "root:123456@tcp(127.0.0.1:3306)/mmo?charset=utf8mb4&parseTime=True&loc=Local&interpolateParams=true",
     "config_dsn": "root:123456@tcp(127.0.0.1:3306)/mmo_cfg?charset=utf8mb4&parseTime=True&loc=Local",
     "max_open_conns": 40,
     "max_idle_conns": 40,

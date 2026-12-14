@@ -10,10 +10,12 @@ import (
 
 // BagSlotChange 是内存背包 flush 时的一格变更（upsert 用）。
 type BagSlotChange struct {
-	Slot   int32
-	ItemID int32
-	Count  int32
-	Level  int32
+	// PreviousCount 非零仅用于已确认落库的同道具堆叠，允许按原数量校验后直接更新。
+	PreviousCount int32
+	Slot          int32
+	ItemID        int32
+	Count         int32
+	Level         int32
 }
 
 // LoadBagFromDB 直接从 MySQL 读指定背包，不走 Redis 缓存（内存化加载用）。

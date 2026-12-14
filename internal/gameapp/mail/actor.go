@@ -27,12 +27,17 @@ func (p *ActorMails) OnInit() {
 	p.Timer().AddOnce(time.Duration(persistence.MailSettings().CleanupMinutes)*time.Minute, p.cleanup)
 }
 
-// cleanup 一个周期只清一批，防止大规模同时过期长时间占用连接。
+// cleanup 限制单轮维护时间，出错时仍调度下一轮。
 func (p *ActorMails) cleanup() {
-	if err := persistence.CleanupMail(context.Background()); err != nil {
-		clog.Warnf("mail cleanup: %v", err)
+	defer p.OnInit()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	report, err := persistence.MaintainMail(ctx)
+	if err != nil || report.Warning {
+		clog.Warnf("mail maintenance: %s err=%v", report, err)
+	} else {
+		clog.Infof("mail maintenance: %s", report)
 	}
-	p.OnInit()
 }
 
 // OnFindChild 使用与背包相同的 UID 路由。
@@ -188,21 +193,16 @@ func (p *inbox) takeAll(s *cproto.Session, r *protocol.MailRequest) {
 		return
 	}
 	out := &protocol.MailBatchResponse{HasMore: more}
-	latest := map[int32]*protocol.BagListResponse{}
-	for _, mid := range ids {
-		result := p.claim(s.Uid, id, mid)
-		for _, bag := range result.Bags {
-			if len(bag.Items) > 0 {
-				latest[bag.Items[0].BagType] = bag
-			}
+	if len(ids) > 0 {
+		// 超时时部分信件可能已提交，调用方重新查询待领记录，不能整批补发。
+		req := &protocol.MailBatchInternal{PlayerId: id, Ids: ids, SentAtNs: time.Now().UnixNano()}
+		if rc := p.CallWait(p.NewChildPath("bag", s.Uid), "mailBatch", req, out); rc != code.OK {
+			p.ResponseCode(s, code.MailFailed)
+			return
 		}
-		result.Bags = nil
-		out.Results = append(out.Results, result)
+		out.HasMore = more || out.HasMore
 	}
-	for _, bag := range latest {
-		out.Bags = append(out.Bags, bag)
-	}
-	p.respond(s, id, out, nil, len(latest) > 0)
+	p.respond(s, id, out, nil, len(out.Bags) > 0)
 	for _, bag := range out.Bags {
 		p.Push(s, "onBagChange", bag)
 	}

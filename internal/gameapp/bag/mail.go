@@ -4,9 +4,13 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strconv"
+	"time"
 
 	clog "github.com/cherry-game/cherry/logger"
 	"github.com/example/mmo-server/internal/code"
+	"github.com/example/mmo-server/internal/gameapp/world"
+	"github.com/example/mmo-server/internal/nodecfg"
 	"github.com/example/mmo-server/internal/persistence"
 	"github.com/example/mmo-server/internal/persistence/model"
 	"github.com/example/mmo-server/internal/protocol"
@@ -17,6 +21,7 @@ type bagGrant struct {
 	playerID, mailID int64
 	businessID       string
 	bags             map[int32]*memBag
+	loaded           map[int32]*memBag // 本事务首次加载的原始槽位，提交前不发布到 Actor。
 	changed          map[int32]bool
 	diffs            []persistence.BagDiff
 	committed        bool
@@ -48,9 +53,12 @@ func (g *bagGrant) add(ctx context.Context, itemID, count int32) (int32, error) 
 			if err != nil {
 				return bt, err
 			}
-		} else {
-			mb = &memBag{slots: maps.Clone(mb.slots), touched: maps.Clone(mb.touched)}
+			if g.loaded == nil {
+				g.loaded = make(map[int32]*memBag)
+			}
+			g.loaded[bt] = mb
 		}
+		mb = &memBag{slots: maps.Clone(mb.slots), touched: maps.Clone(mb.touched)}
 		g.bags[bt] = mb
 		g.changed[bt] = true
 	}
@@ -75,6 +83,23 @@ func (g *bagGrant) add(ctx context.Context, itemID, count int32) (int32, error) 
 // flushGrant 仅记录完整刷盘的副本。外层随后写凭证失败或提交超时时需要核对。
 func (p *actorBag) flushGrant(ctx context.Context, g *bagGrant) error {
 	diffs := bagDiffs(g.bags)
+	// 旧包中未标脏的堆叠已落库。只增加数量时避免反复尝试插入相同的唯一键。
+	for _, diff := range diffs {
+		base := p.bags[diff.BagType]
+		if base == nil {
+			base = g.loaded[diff.BagType]
+		}
+		if base == nil {
+			continue
+		}
+		for i, c := range diff.Upserts {
+			old, exists := base.slots[c.Slot]
+			_, dirty := base.touched[c.Slot]
+			if exists && !dirty && old.itemID == c.ItemID && old.level == c.Level && old.count < c.Count {
+				diff.Upserts[i].PreviousCount = old.count
+			}
+		}
+	}
 	rows, dirty := p.peekEquipDirty()
 	if err := persistence.FlushPlayer(ctx, g.playerID, diffs, rows, dirty); err != nil {
 		return err
@@ -126,6 +151,16 @@ func (p *actorBag) finishGrant(g *bagGrant, err error) error {
 
 // mailTake 锁信后模拟全部附件，只向上层返回受影响的背包快照。
 func (p *actorBag) mailTake(req *protocol.MailTakeInternal) (*protocol.MailTakeResult, int32) {
+	changed := map[int32]bool{}
+	rsp, rc := p.takeOne(req, nil, changed)
+	if rc == code.OK {
+		rsp.Bags = p.changedBags(changed)
+	}
+	return rsp, rc
+}
+
+// takeOne 为每封信创建独立副本，只在确认提交后记录变更包类型。
+func (p *actorBag) takeOne(req *protocol.MailTakeInternal, batch *persistence.MailClaimBatch, changed map[int32]bool) (*protocol.MailTakeResult, int32) {
 	rsp := &protocol.MailTakeResult{Id: req.GetId(), Code: code.MailInvalid}
 	if req.GetPlayerId() < 1 || rsp.Id < 1 {
 		return rsp, rsp.Code
@@ -133,7 +168,7 @@ func (p *actorBag) mailTake(req *protocol.MailTakeInternal) (*protocol.MailTakeR
 	g, err := p.prepareGrant(req.PlayerId)
 	if err == nil {
 		g.mailID = req.Id
-		err = persistence.ClaimMail(context.Background(), req.PlayerId, req.Id, func(ctx context.Context, items []model.MailAttachment) error {
+		err = batch.Claim(context.Background(), req.PlayerId, req.Id, func(ctx context.Context, items []model.MailAttachment) error {
 			if len(items) == 0 {
 				return persistence.ErrBagInvalid
 			}
@@ -142,7 +177,12 @@ func (p *actorBag) mailTake(req *protocol.MailTakeInternal) (*protocol.MailTakeR
 					return err
 				}
 			}
-			return p.flushGrant(ctx, g)
+			start := time.Now()
+			err := p.flushGrant(ctx, g)
+			if batch != nil {
+				batch.Flush += time.Since(start)
+			}
+			return err
 		})
 		err = p.finishGrant(g, err)
 	}
@@ -151,10 +191,62 @@ func (p *actorBag) mailTake(req *protocol.MailTakeInternal) (*protocol.MailTakeR
 		return rsp, rsp.Code
 	}
 	rsp.Code = code.OK
-	for _, bt := range slices.Sorted(maps.Keys(g.changed)) {
-		rsp.Bags = append(rsp.Bags, g.bags[bt].toProto(bt))
-	}
+	maps.Copy(changed, g.changed)
 	return rsp, code.OK
+}
+
+// changedBags 同一类型只构建最后一份快照，按类型排序以稳定推送顺序。
+func (p *actorBag) changedBags(changed map[int32]bool) []*protocol.BagListResponse {
+	var bags []*protocol.BagListResponse
+	for _, bt := range slices.Sorted(maps.Keys(changed)) {
+		bags = append(bags, p.bags[bt].toProto(bt))
+	}
+	return bags
+}
+
+// mailBatch 合并跨 Actor 调用，不合并领取事务。首封满包时继续尝试其余邮件。
+func (p *actorBag) mailBatch(req *protocol.MailBatchInternal) (*protocol.MailBatchResponse, int32) {
+	// 只在两封之间停止，不打断正在提交的事务。预留响应时间，避免调用方超时后继续发放。
+	deadline := time.Unix(0, req.GetSentAtNs()).Add(nodecfg.CallTimeout() - 100*time.Millisecond)
+	uid, err := strconv.ParseInt(p.ActorID(), 10, 64)
+	if err != nil || uid <= 0 {
+		return nil, code.MailInvalid
+	}
+	return p.runMailBatch(req, func() bool {
+		_, online := world.AgentPath(uid)
+		return !online || !time.Now().Before(deadline)
+	})
+}
+
+// runMailBatch 中断时以已处理的末条为游标，剩余未处理邮件继续保留在待领列表。
+func (p *actorBag) runMailBatch(req *protocol.MailBatchInternal, stop func() bool) (*protocol.MailBatchResponse, int32) {
+	if req.GetPlayerId() < 1 || len(req.Ids) == 0 || len(req.Ids) > persistence.MailSettings().TakeBatch {
+		return nil, code.MailInvalid
+	}
+	start := time.Now()
+	batch, err := persistence.PrepareMailClaims(context.Background(), req.PlayerId, req.Ids)
+	if err != nil {
+		return nil, code.MailFailed
+	}
+	out := &protocol.MailBatchResponse{}
+	changed := map[int32]bool{}
+	for _, id := range req.Ids {
+		if stop() {
+			if len(out.Results) == 0 {
+				return nil, code.MailFailed
+			}
+			out.HasMore = true
+			break
+		}
+		r, _ := p.takeOne(&protocol.MailTakeInternal{PlayerId: req.PlayerId, Id: id}, batch, changed)
+		out.Results = append(out.Results, r)
+	}
+	snapshot := time.Now()
+	out.Bags = p.changedBags(changed)
+	if req.SentAtNs > 0 {
+		clog.Infof("mail_batch n=%d wait_us=%d lock_us=%d flush_us=%d commit_us=%d snapshot_us=%d total_us=%d", len(out.Results), (start.UnixNano()-req.SentAtNs)/1000, batch.Lock.Microseconds(), batch.Flush.Microseconds(), batch.Commit.Microseconds(), time.Since(snapshot).Microseconds(), time.Since(start).Microseconds())
+	}
+	return out, code.OK
 }
 
 // rewardDeliver 业务号重放不重复入包，整份放不下交给持久层转邮件。通知由上层处理。

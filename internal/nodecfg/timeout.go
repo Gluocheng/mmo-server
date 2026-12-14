@@ -13,9 +13,14 @@ func ApplyCallTimeout(app cfacade.IApplication) {
 	if app == nil || app.ActorSystem() == nil {
 		return
 	}
+	app.ActorSystem().SetCallTimeout(CallTimeout())
+}
+
+// CallTimeout 供耗时批处理与 Actor 系统共享同一超时配置。
+func CallTimeout() time.Duration {
 	seconds := cprofile.GetConfig("cluster").GetConfig("nats").GetDuration("request_timeout", 3)
 	if seconds < 1 {
 		seconds = 3
 	}
-	app.ActorSystem().SetCallTimeout(seconds * time.Second)
+	return seconds * time.Second
 }

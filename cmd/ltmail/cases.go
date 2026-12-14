@@ -253,6 +253,11 @@ func (s *player) fullBag(title string) error {
 	if err = s.claim(id); status(err) != code.BagFull {
 		return fmt.Errorf("满包未返回 BagFull: %v", err)
 	}
+	if *edges {
+		if err := s.checkSkip(id, title); err != nil {
+			return err
+		}
+	}
 	remove := func(n int32) error {
 		return s.call("game.bag.remove", &p.BagRemoveRequest{ItemId: item, Count: n, BagType: 4}, nil)
 	}

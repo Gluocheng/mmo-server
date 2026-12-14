@@ -44,6 +44,12 @@ message MailTakeInternal {
   int64 player_id = 1;
   int64 id = 2;
 }
+// 内部批量调用只传角色和收件编号，附件由服务端查库，逐封独立提交。
+message MailBatchInternal {
+  int64 player_id = 1;
+  repeated int64 ids = 2;
+  int64 sent_at_ns = 3;
+}
 message MailTakeResult {
   int64 id = 1;
   int32 code = 2;

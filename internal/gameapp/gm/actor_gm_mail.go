@@ -20,6 +20,7 @@ func (p *actorGMMail) OnInit() {
 	p.Remote().Register("send", p.send)
 	p.Remote().Register("send-all", p.sendAll)
 	p.Remote().Register("job", persistence.GMMailJob)
+	p.Remote().Register("resume", persistence.ResumeGMMailJob)
 	p.Remote().Register("list", persistence.GMMailList)
 	p.Remote().Register("claims", persistence.GMMailClaims)
 }

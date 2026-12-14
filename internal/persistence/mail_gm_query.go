@@ -25,7 +25,12 @@ func GMMailJob(q *pb.GmMailQueryRequest) (*pb.GmMailJobResponse, int32) {
 	if err != nil {
 		return nil, code.MailFailed
 	}
-	return &pb.GmMailJobResponse{JobId: j.ID, MailId: j.MailID, Total: j.Total, Success: j.Success, Failed: j.Failed, Status: j.Status, LastError: j.LastError, Retries: int32(j.Retries), CreatedAt: j.CreatedAt.Unix(), UpdatedAt: j.UpdatedAt.Unix()}, code.OK
+	return mailJobResponse(j), code.OK
+}
+
+// mailJobResponse 从同一份进度快照构造查询和恢复响应。
+func mailJobResponse(j model.MailDeliveryJob) *pb.GmMailJobResponse {
+	return &pb.GmMailJobResponse{ConsecutiveFailures: int32(j.ConsecutiveFailures), JobId: j.ID, MailId: j.MailID, Total: j.Total, Success: j.Success, Failed: j.Failed, Status: j.Status, LastError: j.LastError, Retries: int32(j.Retries), CreatedAt: j.CreatedAt.Unix(), UpdatedAt: j.UpdatedAt.Unix()}
 }
 
 // gmMailPage 统一从第一页开始，默认每页 20 条。

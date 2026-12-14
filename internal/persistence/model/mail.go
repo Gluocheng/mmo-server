@@ -58,6 +58,7 @@ type MailDeliveryJob struct {
 	Status                 string `gorm:"size:24;index"`
 	LastError              string `gorm:"size:512"`
 	Retries                int
+	ConsecutiveFailures    int `gorm:"not null;default:0"` // 成功推进或人工恢复后清零，累计重试数保留。
 	CreatedAt, UpdatedAt   time.Time
 }
 

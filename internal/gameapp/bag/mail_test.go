@@ -52,6 +52,137 @@ func grantLetter(t *testing.T) *protocol.MailTakeInternal {
 	return req
 }
 
+// TestMailColdStack 在首次加载与刷盘之间改变原堆叠，校验首次领取同样拒绝覆盖。
+func TestMailColdStack(t *testing.T) {
+	p, db := grantFixture(t)
+	delete(p.bags, 1)
+	if err := db.Create(&model.InventoryItem{PlayerID: 7, BagType: 1, Slot: 0, ItemID: 10, Count: 3}).Error; err != nil {
+		t.Fatal(err)
+	}
+	g, err := p.prepareGrant(7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err = g.add(ctx, 10, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Model(&model.InventoryItem{}).Where("player_id = ?", 7).Update("count", 5).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err = p.flushGrant(ctx, g); !errors.Is(err, gorm.ErrInvalidData) || p.bags[1] != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestMailStackConflict 已落库堆叠被外部改写时，领取不得覆盖新值或遗留流水。
+func TestMailStackConflict(t *testing.T) {
+	p, db := grantFixture(t)
+	req := grantLetter(t)
+	if err := db.Create(&model.InventoryItem{PlayerID: 7, BagType: 1, Slot: 0, ItemID: 10, Count: 4}).Error; err != nil {
+		t.Fatal(err)
+	}
+	p.bags[1].clearTouched()
+	if _, rc := p.mailTake(req); rc != code.MailFailed {
+		t.Fatal(rc)
+	}
+	var item model.InventoryItem
+	if err := db.First(&item).Error; err != nil || item.Count != 4 || p.bags[1].slots[0].count != 3 {
+		t.Fatal(item, err)
+	}
+	var n int64
+	if err := db.Model(&model.MailClaimLog{}).Count(&n).Error; err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	// 重新读入真实库存后同一封可正常领取，跨栈部分按新增槽位写入。
+	p.bags[1].slots[0] = memSlot{itemID: 10, count: 4}
+	if _, rc := p.mailTake(req); rc != code.OK {
+		t.Fatal(rc)
+	}
+	if err := db.First(&item).Error; err != nil || item.Count != 10 || p.bags[1].slots[1].count != 3 {
+		t.Fatal(item, err)
+	}
+}
+
+// TestMailBatchInterrupted 确定性地在第一次提交后切断请求，按返回的末条编号继续领取。
+func TestMailBatchInterrupted(t *testing.T) {
+	p, db := grantFixture(t)
+	first := grantLetter(t)
+	m := model.Mail{Source: "test", BusinessID: "resume"}
+	if err := db.Create(&m).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.MailAttachment{MailID: m.ID, ItemID: 10, Count: 2}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	second, err := persistence.DeliverMail(ctx, 7, m.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &protocol.MailBatchInternal{PlayerId: 7, Ids: []int64{first.Id, second.ID}}
+	calls := 0
+	out, rc := p.runMailBatch(req, func() bool { calls++; return calls > 1 })
+	if rc != code.OK || !out.HasMore || len(out.Results) != 1 || out.Results[0].Code != 0 || out.Results[0].Id != first.Id {
+		t.Fatal(out, rc)
+	}
+	ids, more, err := persistence.PendingMailIDs(ctx, 7, out.Results[0].Id)
+	if err != nil || more || len(ids) != 1 || ids[0] != second.ID {
+		t.Fatal(ids, more, err)
+	}
+	req.Ids = ids
+	out, rc = p.runMailBatch(req, func() bool { return false })
+	if rc != code.OK || out.HasMore || len(out.Results) != 1 || out.Results[0].Code != 0 || p.bags[1].slots[1].count != 4 {
+		t.Fatal(out, rc)
+	}
+	for _, id := range []int64{first.Id, second.ID} {
+		var n int64
+		if err := db.Model(&model.MailClaimLog{}).Where("player_mail_id = ?", id).Count(&n).Error; err != nil || n != 1 {
+			t.Fatal(id, n, err)
+		}
+	}
+}
+
+// TestMailBatchIsolation 首封跨包失败、下一封成功，再次请求只能领取剩余附件。
+func TestMailBatchIsolation(t *testing.T) {
+	p, db := grantFixture(t)
+	first := grantLetter(t)
+	full := newMemBag()
+	for i := int32(0); i < memSlotCount(2); i++ {
+		full.set(i, memSlot{itemID: 11, count: 10})
+	}
+	p.bags[2] = full
+	m := model.Mail{Source: "test", BusinessID: "next"}
+	if err := db.Create(&m).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.MailAttachment{MailID: m.ID, ItemID: 10, Count: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	second, err := persistence.DeliverMail(context.Background(), 7, m.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &protocol.MailBatchInternal{PlayerId: 7, Ids: []int64{first.Id, second.ID, second.ID}}
+	neverStop := func() bool { return false }
+	out, rc := p.runMailBatch(req, neverStop)
+	if rc != code.OK || len(out.Results) != 3 || out.Results[0].Code != code.BagFull || out.Results[1].Code != 0 || out.Results[2].Code != code.MailClaimed || len(out.Bags) != 1 || len(out.Results[1].Bags) != 0 || p.bags[1].slots[0].count != 4 {
+		t.Fatal(out, rc)
+	}
+	// 模拟腾出格子后重试，已领取的第二封不可重复入包。
+	delete(p.bags[2].slots, 0)
+	out, rc = p.runMailBatch(req, neverStop)
+	if rc != code.OK || len(out.Results) != 3 || out.Results[0].Code != 0 || out.Results[1].Code != code.MailClaimed || len(out.Bags) != 2 || p.bags[1].slots[1].count != 3 {
+		t.Fatal(out, rc)
+	}
+	for _, id := range []int64{first.Id, second.ID} {
+		var n int64
+		if err := db.Model(&model.MailClaimLog{}).Where("player_mail_id = ?", id).Count(&n).Error; err != nil || n != 1 {
+			t.Fatal(id, n, err)
+		}
+	}
+}
+
 // TestMailGrantAtomic 验证后续附件满包、写领取日志失败、重试以及重复领取。
 func TestMailGrantAtomic(t *testing.T) {
 	p, db := grantFixture(t)

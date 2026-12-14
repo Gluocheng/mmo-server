@@ -21,9 +21,16 @@ func autoMigrateModels(db *gorm.DB) error {
 		&model.Mail{}, &model.MailAttachment{}, &model.PlayerMail{},
 		&model.MailDeliveryJob{}, &model.MailDeliveryTarget{},
 		&model.MailClaimLog{}, &model.KillDelivery{},
+		&model.MailArchive{}, &model.MailArchiveCursor{}, &model.MailStorageSample{},
 		&model.PlayerEquipment{},
 	); err != nil {
 		return err
+	}
+	// 到期查询按删除状态和时间定位，避免每轮重扫已清理的历史记录。
+	if !db.Migrator().HasIndex(&model.PlayerMail{}, "idx_mail_cleanup") {
+		if err := db.Exec("CREATE INDEX idx_mail_cleanup ON player_mails (deleted_at, expire_at, id)").Error; err != nil && !db.Migrator().HasIndex(&model.PlayerMail{}, "idx_mail_cleanup") {
+			return err
+		}
 	}
 	if err := backfillActiveNames(db); err != nil {
 		return err
