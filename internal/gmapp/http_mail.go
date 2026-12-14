@@ -33,8 +33,10 @@ func (a *App) handleMail(w http.ResponseWriter, r *http.Request, op string) {
 	if op == "resume" {
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 		m := new(pb.GmMailResumeRequest)
-		if err != nil || protojson.Unmarshal(body, m) != nil || m.JobId <= 0 || strings.TrimSpace(m.Reason) == "" || utf8.RuneCountInString(m.Reason) > 256 {
-			writeJSON(w, http.StatusBadRequest, errorRsp{Code: code.MailInvalid, Message: "invalid job or reason"})
+		if err != nil || protojson.Unmarshal(body, m) != nil || m.JobId <= 0 || m.PauseVersion <= 0 ||
+			strings.TrimSpace(m.RequestId) == "" || utf8.RuneCountInString(m.RequestId) > 128 ||
+			strings.TrimSpace(m.Reason) == "" || utf8.RuneCountInString(m.Reason) > 256 {
+			writeJSON(w, http.StatusBadRequest, errorRsp{Code: code.MailInvalid, Message: "invalid jobId, pauseVersion, requestId or reason"})
 			return
 		}
 		// 恢复审计仅信任鉴权身份，忽略请求体中的操作人。

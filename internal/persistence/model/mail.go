@@ -52,6 +52,7 @@ type MailClaimLog struct {
 
 // MailDeliveryJob 保存全服投递进度，进程重启后可续发。
 type MailDeliveryJob struct {
+	PauseVersion           int64 `gorm:"not null;default:0"` // 每次转入暂停递增，恢复后不归零。
 	ID                     int64
 	MailID                 int64 `gorm:"uniqueIndex"`
 	Total, Success, Failed int64
@@ -60,6 +61,16 @@ type MailDeliveryJob struct {
 	Retries                int
 	ConsecutiveFailures    int `gorm:"not null;default:0"` // 成功推进或人工恢复后清零，累计重试数保留。
 	CreatedAt, UpdatedAt   time.Time
+}
+
+// MailResumeReceipt 保存每个恢复操作的原始结果，回执丢失时无需推断当前任务状态。
+type MailResumeReceipt struct {
+	RequestID   string `gorm:"primaryKey;size:128"`
+	RequestHash string `gorm:"not null;size:64"` // 绑定任务、暂停版本、操作者和原因。
+	ResultCode  int32  `gorm:"not null"`
+	Response    []byte // 成功时保存提交时的任务快照，后续推进不改变重放结果。
+	AuditID     int64  `gorm:"not null;uniqueIndex"`
+	CreatedAt   time.Time
 }
 
 // MailDeliveryTarget 固化发送时已有的收件人。

@@ -136,8 +136,13 @@ func RunGMMailBatch(ctx context.Context, notify func(GMMailNotification)) (bool,
 		status = "paused"
 	}
 	detail := []rune(err.Error())
-	result := q.Updates(map[string]any{"failed": len(targets), "status": status, "retries": job.Retries + 1,
-		"consecutive_failures": failures, "last_error": string(detail[:min(len(detail), 512)])})
+	changes := map[string]any{"failed": len(targets), "status": status, "retries": job.Retries + 1,
+		"consecutive_failures": failures, "last_error": string(detail[:min(len(detail), 512)])}
+	if status == "paused" {
+		// 只有成功把任务切到暂停的节点才会增加版本。
+		changes["pause_version"] = gorm.Expr("pause_version + 1")
+	}
+	result := q.Updates(changes)
 	// 由后台投递循环统一告警，只有实际转入暂停的节点报告任务编号。
 	if status == "paused" && result.RowsAffected == 1 {
 		err = fmt.Errorf("全服邮件任务已暂停 jobId=%d 连续失败=%d: %w", job.ID, failures, err)

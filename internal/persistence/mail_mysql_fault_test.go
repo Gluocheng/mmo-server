@@ -11,14 +11,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/example/mmo-server/internal/code"
 	"github.com/example/mmo-server/internal/persistence/model"
+	pb "github.com/example/mmo-server/internal/protocolpb/gen"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
 
-// TestMailMySQLProcessFault 仅用于独立临时库，显式指定本机映射端口和 mail_fault 用户密码。
-// 设置 MMO_MAIL_FAULT_PORT、MMO_MAIL_FAULT_PASSWORD 后用 -count=3 连跑，各场景独占角色。
-func TestMailMySQLProcessFault(t *testing.T) {
+// openMailFaultDB 仅连接显式指定端口和密码的本机隔离测试库。
+func openMailFaultDB(t *testing.T) *gorm.DB {
+	t.Helper()
 	port := os.Getenv("MMO_MAIL_FAULT_PORT")
 	if port == "" {
 		t.Skip("未启用隔离 MySQL 故障注入")
@@ -40,7 +42,49 @@ func TestMailMySQLProcessFault(t *testing.T) {
 	old := db
 	db = store
 	t.Cleanup(func() { db = old; pool.Close() })
+	return store
+}
 
+// TestMailMySQLResume 在独立连接之间竞争同一暂停版本，再模拟下一次恢复的提交回执丢失。
+func TestMailMySQLResume(t *testing.T) {
+	store := openMailFaultDB(t)
+	if err := store.AutoMigrate(&model.Mail{}, &model.MailDeliveryJob{}, &model.MailResumeReceipt{}, &model.GMOpLog{}); err != nil {
+		t.Fatal(err)
+	}
+	id := fmt.Sprintf("resume-%d", time.Now().UnixNano())
+	m := model.Mail{Source: "gm", MailType: "gm_all", BusinessID: id}
+	if err := store.Create(&m).Error; err != nil {
+		t.Fatal(err)
+	}
+	j := model.MailDeliveryJob{MailID: m.ID, Status: "paused", PauseVersion: 1}
+	if err := store.Create(&j).Error; err != nil {
+		t.Fatal(err)
+	}
+	r := &pb.GmMailResumeRequest{JobId: j.ID, Operator: id, Reason: "验证恢复", PauseVersion: 1, RequestId: id}
+	results := make(chan int32, 8)
+	for range cap(results) {
+		go func() { _, c := ResumeGMMailJob(r); results <- c }()
+	}
+	for range cap(results) {
+		if c := <-results; c != code.OK {
+			t.Error(c)
+		}
+	}
+	if err := store.Model(&j).Updates(map[string]any{"status": "paused", "pause_version": 2}).Error; err != nil {
+		t.Fatal(err)
+	}
+	r.PauseVersion = 2
+	r.RequestId = id + "-2"
+	verifyResumeLostAck(t, r)
+	var logs []model.GMOpLog
+	if err := store.Where("operator=?", id).Find(&logs).Error; err != nil || len(logs) != 2 || logs[0].ResultCode != code.OK || logs[1].ResultCode != code.OK {
+		t.Fatal(logs, err)
+	}
+}
+
+// TestMailMySQLProcessFault 设置 MMO_MAIL_FAULT_PORT、MMO_MAIL_FAULT_PASSWORD 后用 -count=3 连跑，各场景独占角色。
+func TestMailMySQLProcessFault(t *testing.T) {
+	store := openMailFaultDB(t)
 	ctx := context.Background()
 	if phase := os.Getenv("MMO_MAIL_FAULT_CHILD"); phase != "" {
 		id, err := strconv.ParseInt(os.Getenv("MMO_MAIL_FAULT_ID"), 10, 64)

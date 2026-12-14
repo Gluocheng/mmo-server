@@ -94,7 +94,7 @@ func maintainMail(ctx context.Context, cfg MailConfig) (MailMaintenance, error) 
 		var sample model.MailStorageSample
 		e := tx.Raw(`SELECT SUM(data_length) AS data_bytes, SUM(index_length) AS index_bytes
  FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ?`,
-			[]string{"mails", "player_mails", "mail_attachments", "mail_claim_logs", "mail_delivery_jobs", "mail_delivery_targets", "mail_archives", "mail_archive_cursors", "mail_storage_samples", "kill_deliveries"}).Scan(&sample).Error
+			[]string{"mails", "player_mails", "mail_attachments", "mail_claim_logs", "mail_delivery_jobs", "mail_delivery_targets", "mail_resume_receipts", "mail_archives", "mail_archive_cursors", "mail_storage_samples", "kill_deliveries"}).Scan(&sample).Error
 		if e == nil {
 			sample.CreatedAt = time.Now().UTC()
 			e = r.recordStorage(tx, cfg, sample)

@@ -12,6 +12,7 @@ import (
 	"github.com/example/mmo-server/internal/persistence/model"
 	pb "github.com/example/mmo-server/internal/protocolpb/gen"
 	"github.com/glebarez/sqlite"
+	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 )
 
@@ -29,13 +30,16 @@ func newMailJobTest(t *testing.T, status string, expiry *time.Time) *pb.GmMailRe
 		t.Fatal(err)
 	}
 	j := model.MailDeliveryJob{Status: status, MailID: m.ID, Total: 2, Success: 1, Retries: 3}
+	if status == "paused" {
+		j.PauseVersion = 1
+	}
 	if err := tx.Create(&j).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Create(&model.MailDeliveryTarget{JobID: j.ID, PlayerID: 2, UID: 3}).Error; err != nil {
 		t.Fatal(err)
 	}
-	return &pb.GmMailResumeRequest{JobId: j.ID, Operator: "admin", Reason: "已修复"}
+	return &pb.GmMailResumeRequest{JobId: j.ID, Operator: "admin", Reason: "已修复", PauseVersion: 1, RequestId: "resume-1"}
 }
 
 // TestMailIncompleteSnapshot 非末批的任务也必须在首次投递前发现残缺名单。
@@ -101,8 +105,11 @@ func TestGMMailJobResume(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 	results := make(chan int32, 2)
-	for range 2 {
-		go func() { _, c := ResumeGMMailJob(r); results <- c }()
+	// 两次独立审批竞争同一轮暂停，只能有一个成功。
+	for _, id := range []string{"resume-1", "resume-2"} {
+		req := proto.Clone(r).(*pb.GmMailResumeRequest)
+		req.RequestId = id
+		go func() { _, c := ResumeGMMailJob(req); results <- c }()
 	}
 	a, b := <-results, <-results
 	if min(a, b) != code.OK || max(a, b) != code.MailConflict {

@@ -19,11 +19,15 @@ func autoMigrateModels(db *gorm.DB) error {
 		&model.GMUser{},
 		&model.RewardClaim{},
 		&model.Mail{}, &model.MailAttachment{}, &model.PlayerMail{},
-		&model.MailDeliveryJob{}, &model.MailDeliveryTarget{},
+		&model.MailDeliveryJob{}, &model.MailDeliveryTarget{}, &model.MailResumeReceipt{},
 		&model.MailClaimLog{}, &model.KillDelivery{},
 		&model.MailArchive{}, &model.MailArchiveCursor{}, &model.MailStorageSample{},
 		&model.PlayerEquipment{},
 	); err != nil {
+		return err
+	}
+	// 旧版已暂停任务从版本 1 开始，重复迁移不能改变已发给运营的版本。
+	if err := db.Model(&model.MailDeliveryJob{}).Where("status = ? AND pause_version = 0", "paused").UpdateColumn("pause_version", 1).Error; err != nil {
 		return err
 	}
 	// 到期查询按删除状态和时间定位，避免每轮重扫已清理的历史记录。
