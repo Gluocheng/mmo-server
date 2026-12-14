@@ -5,12 +5,13 @@ import (
 
 	"github.com/example/mmo-server/gameconfig/gen/cfg"
 	"github.com/example/mmo-server/gameconfig/pkg/schema"
+	"github.com/example/mmo-server/internal/dbschema"
 	"gorm.io/gorm"
 )
 
 // SeedTestItems 写入测试用 cfg 行并 Load（单测：覆盖 bag 用 item_id 1..1100）。
 func SeedTestItems(ctx context.Context, db *gorm.DB) error {
-	if err := db.WithContext(ctx).AutoMigrate(schema.Models()...); err != nil {
+	if err := dbschema.AutoMigrate(db.WithContext(ctx), schema.Models()...); err != nil {
 		return err
 	}
 	rows := make([]schema.CfgItem, 0, 1100)
@@ -59,7 +60,7 @@ func SeedDemoItems(ctx context.Context, db *gorm.DB) error {
 		{Id: 2001, Name: "新手木剑", Type: "equipment", MaxStack: 1, Stackable: false, Discardable: true, BindType: "none", BagType: 4},
 		{Id: 3001, Name: "任务信件", Type: "quest", MaxStack: 1, Stackable: false, Discardable: false, BindType: "none", BagType: 5},
 	}
-	if err := db.WithContext(ctx).AutoMigrate(schema.Models()...); err != nil {
+	if err := dbschema.AutoMigrate(db.WithContext(ctx), schema.Models()...); err != nil {
 		return err
 	}
 	schemaRows := make([]schema.CfgItem, 0, len(items))

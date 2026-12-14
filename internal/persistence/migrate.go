@@ -5,12 +5,14 @@ import (
 	"strings"
 
 	"github.com/example/mmo-server/gameconfig/pkg/schema"
+	"github.com/example/mmo-server/internal/dbschema"
 	"github.com/example/mmo-server/internal/persistence/model"
 	"gorm.io/gorm"
 )
 
-func autoMigrateModels(db *gorm.DB) error {
-	if err := db.AutoMigrate(
+// playerModels 列出业务库模型，供迁移和建表注释检查共用。
+func playerModels() []any {
+	return []any{
 		&model.Account{},
 		&model.Player{},
 		&model.IDSequence{},
@@ -23,7 +25,11 @@ func autoMigrateModels(db *gorm.DB) error {
 		&model.MailClaimLog{}, &model.KillDelivery{},
 		&model.MailArchive{}, &model.MailArchiveCursor{}, &model.MailStorageSample{},
 		&model.PlayerEquipment{},
-	); err != nil {
+	}
+}
+
+func autoMigrateModels(db *gorm.DB) error {
+	if err := dbschema.AutoMigrate(db, playerModels()...); err != nil {
 		return err
 	}
 	// 旧版已暂停任务从版本 1 开始，重复迁移不能改变已发给运营的版本。
@@ -61,7 +67,7 @@ func backfillActiveNames(db *gorm.DB) error {
 
 // autoMigrateConfig 在配置库上建 cfg_*。玩家库不调用。
 func autoMigrateConfig(db *gorm.DB) error {
-	return db.AutoMigrate(schema.Models()...)
+	return dbschema.AutoMigrate(db, schema.Models()...)
 }
 
 // downgradePlayerUIDUniqueIndex 将 players.uid 由唯一索引降级为普通索引，支持一账号多角。

@@ -11,6 +11,7 @@ import (
 	cprofile "github.com/cherry-game/cherry/profile"
 	"github.com/example/mmo-server/gameconfig/pkg/importdata"
 	"github.com/example/mmo-server/gameconfig/pkg/schema"
+	"github.com/example/mmo-server/internal/dbschema"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -84,7 +85,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "open mysql:", err)
 		os.Exit(1)
 	}
-	if err := gdb.WithContext(ctx).AutoMigrate(schema.Models()...); err != nil {
+	if err := dbschema.AutoMigrate(gdb.WithContext(ctx), schema.Models()...); err != nil {
 		fmt.Fprintln(os.Stderr, "migrate:", err)
 		os.Exit(1)
 	}
