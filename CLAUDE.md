@@ -103,14 +103,9 @@ go run ./gameconfig/cmd/import -profile configs/mmo-cluster.json
 - `internal/protocolpb/gen/`、`gameconfig/gen/` — 生成代码，改后会被重新生成覆盖。
 - `bin/`、`logs/`、`go.sum` — 构建/运行产物与自动维护文件。
 
-## 开发工作流（docs/plans 双文件）
+## 开发工作流（功能设计与实施）
 
-**新功能 / 行为变更必须先策划后编码**（见 `.cursor/rules/feature-plans.mdc`）：
-
-1. 复制 `docs/plans/_template-design.md` → `docs/plans/YYYY-MM-DD-<feature>-design.md`，填齐，`Status: draft`。
-2. 更新 `docs/plans/README.md` 的 Roadmap 总览表（`planned`）。
-3. **未获用户明确确认前不得写代码**。
-4. 评审通过后复制 `_template.md` → `YYYY-MM-DD-<feature>.md`（`planned → in_progress → done`），文首链接策划。
+新功能或行为变更按 [功能计划](docs/plans/README.md) 编写一份完整设计文档，包含验收标准与实施顺序。用户明确确认后再写代码，在文末补充实现差异和验收结果。
 
 纯重构、单文件小修、依赖升级不强制走此流程。提交信息用 `/git-staged-commit-draft` 生成 Conventional Commits（中文主题行）。
 

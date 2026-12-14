@@ -597,7 +597,7 @@ CI：`.github/workflows/go.yml`（`go test` + 五节点 `go build` + Docker 镜�
 | `internal/gtime`                 | 统一游戏时间与日历工具                                     |
 | `gameconfig/`                    | 策划配表：Excel/CSV → Luban → JSON → MySQL → runtime |
 | `cherry-framework`               | Cherry 框架源码（`go.mod replace`）                   |
-| `docs/plans/`                    | 功能计划与进度（策划文档 + 实施计划）                            |
+| `docs/plans/`                    | 功能设计与实施顺序、待规划事项和压测记录                        |
 
 
 ## 配置摘录
@@ -614,8 +614,4 @@ CI：`.github/workflows/go.yml`（`go test` + 五节点 `go build` + Docker 镜�
 
 ## 功能计划与进度
 
-后续迭代在 `[docs/plans/README.md](docs/plans/README.md)` 维护：每项功能对应 plan 文件与 `done` / `in_progress` / `planned` 状态。新功能开工前先更新计划再实现。
-
-## 后续扩展
-
-Backlog 见 `docs/plans/`（战斗骨架、一账号多角、DB 版本化迁移等）。若需新功能，须先生成策划 `*-design.md`，评审通过后再建实施 plan 并写代码。
+见[功能计划与待规划事项](docs/plans/README.md)。每项功能用一份完整设计文档记录方案、验收标准与实施顺序，评审通过后再实施。
