@@ -11,11 +11,16 @@ import (
 
 // GMMailJob 按任务编号查询已提交的投递进度。
 func GMMailJob(q *pb.GmMailQueryRequest) (*pb.GmMailJobResponse, int32) {
-	if q.GetJobId() <= 0 {
-		return nil, code.MailInvalid
-	}
 	if ensureDB() != nil {
 		return nil, code.MailFailed
+	}
+	return gmMailJob(db, q)
+}
+
+// gmMailJob 复用已核对目标的当前事务。
+func gmMailJob(db *gorm.DB, q *pb.GmMailQueryRequest) (*pb.GmMailJobResponse, int32) {
+	if q.GetJobId() <= 0 {
+		return nil, code.MailInvalid
 	}
 	var j model.MailDeliveryJob
 	err := db.First(&j, q.JobId).Error
@@ -32,7 +37,7 @@ func GMMailJob(q *pb.GmMailQueryRequest) (*pb.GmMailJobResponse, int32) {
 func mailJobResponse(j model.MailDeliveryJob) *pb.GmMailJobResponse {
 	return &pb.GmMailJobResponse{
 		JobId: j.ID, MailId: j.MailID, Status: j.Status, PauseVersion: j.PauseVersion,
-		Total: j.Total, Success: j.Success, Failed: j.Failed, LastError: j.LastError,
+		Total: j.Total, Success: j.Success, Failed: j.Failed, LastError: SafeJobError(j.LastError),
 		Retries: int32(j.Retries), ConsecutiveFailures: int32(j.ConsecutiveFailures),
 		CreatedAt: j.CreatedAt.Unix(), UpdatedAt: j.UpdatedAt.Unix(),
 	}
@@ -52,12 +57,17 @@ func gmMailPage(q *pb.GmMailQueryRequest) (int, int, bool) {
 
 // GMMailList 默认每封共享信件只返回一次；按角色筛选时返回实际收件编号。
 func GMMailList(q *pb.GmMailQueryRequest) (*pb.GmMailListResponse, int32) {
+	if ensureDB() != nil {
+		return nil, code.MailFailed
+	}
+	return gmMailList(db, q)
+}
+
+// gmMailList 复用已核对目标的当前事务。
+func gmMailList(db *gorm.DB, q *pb.GmMailQueryRequest) (*pb.GmMailListResponse, int32) {
 	offset, size, valid := gmMailPage(q)
 	if !valid {
 		return nil, code.MailInvalid
-	}
-	if ensureDB() != nil {
-		return nil, code.MailFailed
 	}
 	out := new(pb.GmMailListResponse)
 	query := db.Model(&model.Mail{})
@@ -103,14 +113,19 @@ func GMMailList(q *pb.GmMailQueryRequest) (*pb.GmMailListResponse, int32) {
 	return out, code.OK
 }
 
-// GMMailClaims 返回角色的领取凭证，原样保留领取时的附件快照。
+// GMMailClaims 只公开领取凭证中可验证的道具编号及数量。
 func GMMailClaims(q *pb.GmMailQueryRequest) (*pb.GmMailClaimsResponse, int32) {
+	if ensureDB() != nil {
+		return nil, code.MailFailed
+	}
+	return gmMailClaims(db, q)
+}
+
+// gmMailClaims 复用已核对目标的当前事务。
+func gmMailClaims(db *gorm.DB, q *pb.GmMailQueryRequest) (*pb.GmMailClaimsResponse, int32) {
 	offset, size, valid := gmMailPage(q)
 	if !valid || q.PlayerId <= 0 {
 		return nil, code.MailInvalid
-	}
-	if ensureDB() != nil {
-		return nil, code.MailFailed
 	}
 	out := new(pb.GmMailClaimsResponse)
 	query := db.Model(&model.MailClaimLog{}).Where("player_id = ?", q.PlayerId)
@@ -122,7 +137,7 @@ func GMMailClaims(q *pb.GmMailQueryRequest) (*pb.GmMailClaimsResponse, int32) {
 		return nil, code.MailFailed
 	}
 	for _, r := range rows {
-		out.List = append(out.List, &pb.GmMailClaimView{Id: r.ID, PlayerId: r.PlayerID, MailId: r.MailID, PlayerMailId: r.PlayerMailID, Items: r.Items, CreatedAt: r.CreatedAt.Unix()})
+		out.List = append(out.List, &pb.GmMailClaimView{Id: r.ID, PlayerId: r.PlayerID, MailId: r.MailID, PlayerMailId: r.PlayerMailID, Items: SafeClaimItems(r.Items, r.MailID), CreatedAt: r.CreatedAt.Unix()})
 	}
 	return out, code.OK
 }

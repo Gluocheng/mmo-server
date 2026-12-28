@@ -195,7 +195,7 @@ func TestMailArchiveReplay(t *testing.T) {
 			}
 		}
 		claims, c := GMMailClaims(&pb.GmMailQueryRequest{PlayerId: 1})
-		if c != code.OK || len(claims.List) != 1 || claims.List[0].PlayerMailId != id || claims.List[0].Items != items {
+		if c != code.OK || len(claims.List) != 1 || claims.List[0].PlayerMailId != id || claims.List[0].Items != `[{"ItemID":10,"Count":3}]` || s.Claim.Items != items {
 			t.Fatal(claims, c)
 		}
 		replay, c := SendGMMail(ctx, req, false, nil)

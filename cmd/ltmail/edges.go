@@ -11,7 +11,7 @@ import (
 
 // checkSkip 首封装备放不下，第二封材料仍须到账。原装备信留给满包测试腾格后重试。
 func (s *player) checkSkip(first int64, title string) error {
-	second, err := send(s.id, title+"-material", material)
+	second, err := mailer.send(s.id, title+"-material", material)
 	if err != nil {
 		return err
 	}
@@ -46,7 +46,7 @@ func checkEdges() error {
 	ids := map[int64]bool{}
 	// 发送超过一批，确保即使服务端已提交整批，仍有尾页需要处理。
 	for i := range 51 {
-		id, err := send(s.id, fmt.Sprintf("%s%d", prefix, i), material)
+		id, err := mailer.send(s.id, fmt.Sprintf("%s%d", prefix, i), material)
 		if err != nil {
 			return err
 		}

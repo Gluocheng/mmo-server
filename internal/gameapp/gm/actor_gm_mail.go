@@ -8,43 +8,55 @@ import (
 	cfacade "github.com/cherry-game/cherry/facade"
 	clog "github.com/cherry-game/cherry/logger"
 	"github.com/cherry-game/cherry/net/parser/pomelo"
+	cprofile "github.com/cherry-game/cherry/profile"
+	"github.com/example/mmo-server/internal/code"
 	"github.com/example/mmo-server/internal/gameapp/mail"
+	"github.com/example/mmo-server/internal/gmmail"
 	"github.com/example/mmo-server/internal/persistence"
 	pb "github.com/example/mmo-server/internal/protocolpb/gen"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 type actorGMMail struct{ pomelo.ActorBase }
 
-// OnInit 注册发信、进度和审计查询，范围由具体写入口决定。
+// OnInit 只注册有版本的管理入口，旧版裸发信或恢复请求不得绕过目标校验。
 func (p *actorGMMail) OnInit() {
-	p.Remote().Register("send", p.send)
-	p.Remote().Register("send-all", p.sendAll)
-	p.Remote().Register("job", persistence.GMMailJob)
-	p.Remote().Register("resume", persistence.ResumeGMMailJob)
-	p.Remote().Register("list", persistence.GMMailList)
-	p.Remote().Register("claims", persistence.GMMailClaims)
+	p.Remote().Register(gmmail.Method, p.manage)
 }
 
-// send 向单一角色投递。
-func (p *actorGMMail) send(r *pb.GmMailSendRequest) (*pb.GmMailSendResponse, int32) {
-	return p.deliver(r, false)
+// manage 使用与 Cherry 订阅一致的主体，客户端提交的路由不能改变节点或数据库。
+func (p *actorGMMail) manage(in *wrapperspb.BytesValue) (*wrapperspb.BytesValue, int32) {
+	prefix := cprofile.GetConfig("cluster").GetConfig("nats").GetString("prefix", "node")
+	route := fmt.Sprintf("cherry-%s.remote.%s.%s", prefix, p.App().NodeType(), p.App().NodeID())
+	return dispatchMail(route, in, mailNotifier(p))
 }
 
-// sendAll 仅创建全服任务，不在 GM 调用内等待所有收件人。
-func (p *actorGMMail) sendAll(r *pb.GmMailSendRequest) (*pb.GmMailSendResponse, int32) {
-	return p.deliver(r, true)
-}
-
-// deliver 审计所有业务结果，详情只记录可追溯的编号。
-func (p *actorGMMail) deliver(r *pb.GmMailSendRequest, all bool) (*pb.GmMailSendResponse, int32) {
-	action := persistence.GMActionMailSend
-	if all {
-		action = persistence.GMActionMailSendAll
+// dispatchMail 不接受旧明文协议；明确拒绝另记，恢复事务已有操作凭证的结果不重复记。
+func dispatchMail(route string, in *wrapperspb.BytesValue, notify func(persistence.GMMailNotification)) (*wrapperspb.BytesValue, int32) {
+	op, a, m, ok := gmmail.DecodeCall(in)
+	if !ok {
+		return nil, code.MailInvalid
 	}
-	out, c := persistence.SendGMMail(context.Background(), r, all, mailNotifier(p))
-	detail := fmt.Sprintf("requestId=%.128q mailId=%d playerMailId=%d jobId=%d", r.GetRequestId(), out.GetMailId(), out.GetPlayerMailId(), out.GetJobId())
-	persistence.WriteGMOpLog(r.GetOperator(), action, 0, r.GetPlayerId(), detail, c)
-	return out, c
+	if route == "" || a.Route != route {
+		return nil, code.MailConflict
+	}
+	out, c := persistence.ManageMail(context.Background(), op, a, m, notify)
+	if c != code.OK {
+		switch r := m.(type) {
+		case *pb.GmMailSendRequest:
+			persistence.RecordMailRejection(a, op, r.RequestId, r.PlayerId, 0, c)
+		case *pb.GmMailResumeRequest:
+			if c == code.GmForbidden || c == code.MailInvalid {
+				persistence.RecordMailRejection(a, op, r.RequestId, 0, r.JobId, c)
+			}
+		}
+		return nil, c
+	}
+	reply, err := gmmail.Encode(op, a, out, min(10, persistence.MailSettings().MaxItems))
+	if err != nil {
+		return nil, code.MailFailed
+	}
+	return reply, code.OK
 }
 
 // mailNotifier 复用玩家邮箱的在线和当前角色检查。

@@ -1,5 +1,7 @@
-import { createRouter, createWebHistory } from 'vue-router'
-import { fetchMe } from './auth.js'
+import { ref } from 'vue'
+import { createRouter, createWebHistory, isNavigationFailure, NavigationFailureType } from 'vue-router'
+import { authDecision, fetchMe } from './auth.js'
+import AuthRetry from './views/AuthRetry.vue'
 import Login from './views/Login.vue'
 import Shell from './views/Shell.vue'
 import Health from './views/Health.vue'
@@ -14,6 +16,7 @@ import Users from './views/Users.vue'
 import Deduct from './views/Deduct.vue'
 import Online from './views/Online.vue'
 import Notice from './views/Notice.vue'
+import Mail from './views/Mail.vue'
 import Time from './views/Time.vue'
 import Maintenance from './views/Maintenance.vue'
 
@@ -21,6 +24,7 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/login', component: Login, meta: { public: true } },
+    { path: '/auth-retry', component: AuthRetry, meta: { public: true } },
     {
       path: '/',
       component: Shell,
@@ -34,6 +38,7 @@ const router = createRouter({
         { path: 'kick', component: Kick },
         { path: 'online', component: Online },
         { path: 'notice', component: Notice },
+        { path: 'mail', component: Mail },
         { path: 'time', component: Time },
         { path: 'maintenance', component: Maintenance },
         { path: 'reload', component: Reload },
@@ -44,21 +49,22 @@ const router = createRouter({
   ],
 })
 
-router.beforeEach(async (to) => {
-  const me = await fetchMe()
-  if (to.meta.public) {
-    if (me && to.path === '/login') {
-      return { path: '/' }
-    }
-    return true
-  }
-  if (!me) {
-    return { path: '/login', query: { redirect: to.fullPath } }
-  }
-  if (to.meta.admin && me.role !== 'admin') {
-    return { path: '/' }
-  }
-  return true
+// 身份复查期间卸载旧页面，避免旧账号的数据和弹窗在新路由中短暂显示。
+export const checking = ref(true)
+let navigation = 0
+router.beforeEach(async to => {
+  const seq = ++navigation
+  checking.value = true
+  if (to.path === '/auth-retry') return true
+  const user = await fetchMe()
+  if (seq !== navigation) return false
+  return authDecision(to, user)
+})
+
+router.afterEach((_to, _from, failure) => {
+  // 旧导航终止时新请求可能仍在等待，不能提前恢复旧视图。
+  if (isNavigationFailure(failure, NavigationFailureType.cancelled | NavigationFailureType.aborted)) return
+  checking.value = false
 })
 
 export default router

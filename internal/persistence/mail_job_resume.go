@@ -10,6 +10,7 @@ import (
 
 	clog "github.com/cherry-game/cherry/logger"
 	"github.com/example/mmo-server/internal/code"
+	"github.com/example/mmo-server/internal/gmmail"
 	"github.com/example/mmo-server/internal/persistence/model"
 	pb "github.com/example/mmo-server/internal/protocolpb/gen"
 	"google.golang.org/protobuf/proto"
@@ -32,11 +33,12 @@ func resumeResult(receipt model.MailResumeReceipt, hash string) (*pb.GmMailJobRe
 	if len(receipt.Response) == 0 || proto.Unmarshal(receipt.Response, out) != nil {
 		return nil, code.MailFailed
 	}
+	out.LastError = SafeJobError(out.LastError)
 	return out, code.OK
 }
 
-// ResumeGMMailJob 按暂停轮次恢复任务，状态、审计与操作凭证必须一起提交。
-func ResumeGMMailJob(r *pb.GmMailResumeRequest) (*pb.GmMailJobResponse, int32) {
+// resumeGMMailJob 按暂停轮次恢复任务，状态、审计与操作凭证必须一起提交。
+func resumeGMMailJob(r *pb.GmMailResumeRequest, a *gmmail.Access) (*pb.GmMailJobResponse, int32) {
 	operator, reason := strings.TrimSpace(r.GetOperator()), strings.TrimSpace(r.GetReason())
 	requestID := strings.TrimSpace(r.GetRequestId())
 	if r.GetJobId() <= 0 || r.PauseVersion <= 0 || requestID == "" || utf8.RuneCountInString(r.RequestId) > 128 ||
@@ -45,10 +47,14 @@ func ResumeGMMailJob(r *pb.GmMailResumeRequest) (*pb.GmMailJobResponse, int32) {
 	}
 	// 使用带引号的字符串区分字段边界，防止操作号被换人、换任务或换参数复用。
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d/%d/%q/%q/%q", r.JobId, r.PauseVersion, requestID, operator, reason))))
+	// 新操作号同时绑定具名账号 ID；旧内部单测仍使用原有摘要格式。
+	if a != nil {
+		hash = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d/%s/%s", a.UserID, a.TargetID, hash))))
+	}
 	var receipt model.MailResumeReceipt
 	var job model.MailDeliveryJob
 	result := code.OK
-	err := WithinTx(context.Background(), func(tc context.Context) error {
+	err := mailOperationTx(context.Background(), "resume", a, func(tc context.Context) error {
 		tx := DBFromContext(tc)
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&job, r.JobId).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -65,6 +71,9 @@ func ResumeGMMailJob(r *pb.GmMailResumeRequest) (*pb.GmMailJobResponse, int32) {
 		// 先保存锁内快照，避免恢复后后台立即推进使审计进度失真。
 		detail := fmt.Sprintf("jobId=%d mailId=%d status=%s success=%d total=%d failed=%d retries=%d consecutiveFailures=%d pauseVersion=%d requestedVersion=%d requestId=%s reason=%s",
 			r.JobId, job.MailID, job.Status, job.Success, job.Total, job.Failed, job.Retries, job.ConsecutiveFailures, job.PauseVersion, r.PauseVersion, requestID, reason)
+		if a != nil {
+			detail = fmt.Sprintf("userId=%d targetId=%s %s", a.UserID, a.TargetID, detail)
+		}
 		switch {
 		case errors.Is(err, gorm.ErrRecordNotFound):
 			result = code.MailMissing
@@ -103,16 +112,27 @@ func ResumeGMMailJob(r *pb.GmMailResumeRequest) (*pb.GmMailJobResponse, int32) {
 		return tx.Create(&receipt).Error
 	})
 	if err != nil {
+		if errors.Is(err, errMailAccess) || errors.Is(err, errMailTarget) || errors.Is(err, errMailUnverified) {
+			return nil, mailAccessCode(err)
+		}
 		// 提交回执可能丢失。丢弃本地快照，从主库新事务锁读已提交凭证。
 		// 无法确认时仅记运行日志，允许以原请求重试，绝不追加相反的业务审计。
 		receipt = model.MailResumeReceipt{}
-		checkErr := WithinTx(context.Background(), func(tc context.Context) error {
+		checkErr := mailOperationTx(context.Background(), "resume", a, func(tc context.Context) error {
 			return DBFromContext(tc).Clauses(clause.Locking{Strength: "UPDATE"}).Where("request_id = ?", requestID).Take(&receipt).Error
 		})
 		if checkErr != nil {
-			clog.Warnf("mail resume unconfirmed jobId=%d requestId=%q err=%v check=%v", r.JobId, requestID, err, checkErr)
+			clog.Warnf("mail resume unconfirmed jobId=%d", r.JobId)
 			return nil, code.MailFailed
 		}
 	}
-	return resumeResult(receipt, hash)
+	// 凭证号已存在但身份或参数不同，属于另一笔拒绝，不覆盖原恢复审计。
+	if a != nil && receipt.RequestHash != hash {
+		RecordMailRejection(*a, "resume", requestID, 0, r.JobId, code.MailConflict)
+	}
+	out, result := resumeResult(receipt, hash)
+	if result == code.OK && (out.JobId != r.JobId || out.PauseVersion != r.PauseVersion || out.Status != "pending" || out.MailId <= 0) {
+		return nil, code.MailFailed
+	}
+	return out, result
 }

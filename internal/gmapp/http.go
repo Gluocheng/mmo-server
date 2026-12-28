@@ -253,6 +253,11 @@ func (a *App) handlePlayer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, errorRsp{Code: code.GmBadRequest, Message: "provide exactly one of playerId, name or uid"})
 		return
 	}
+	// 具名角色核对与邮件操作走同一条校验链，普通令牌查询与名称/账号查询仍按原路径。
+	if playerID > 0 && len(r.CookiesNamed(gmSessionCookie)) > 0 {
+		a.handleMail(w, r, "player", a.mailRemote)
+		return
+	}
 	rsp, err := a.callRemote("player", "query", &protocol.GmPlayerQueryRequest{
 		PlayerId: playerID,
 		Name:     name,

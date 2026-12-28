@@ -19,13 +19,13 @@ func scenario(k int, ps []player) error {
 	case 25, 28:
 		if k == 25 {
 			if err := parallel("LT25 造数", n, 0, func(i int) error {
-				_, err := send(ps[i].id, fmt.Sprintf("%s%d", prefix, i), 0)
+				_, err := mailer.send(ps[i].id, fmt.Sprintf("%s%d", prefix, i), 0)
 				return err
 			}); err != nil {
 				return err
 			}
 		} else {
-			if err := parallel("LT28 全服任务", 1, 0, func(int) error { return broadcast(prefix, 0, 10000) }); err != nil {
+			if err := parallel("LT28 全服任务", 1, 0, func(int) error { return mailer.broadcast(prefix, 0, 10000) }); err != nil {
 				return err
 			}
 		}
@@ -55,7 +55,7 @@ func scenario(k int, ps []player) error {
 			prefix = *seed
 		} else {
 			for i := range expected {
-				if err := broadcast(fmt.Sprintf("%s%02d", prefix, i), material, int64(n)); err != nil {
+				if err := mailer.broadcast(fmt.Sprintf("%s%02d", prefix, i), material, int64(n)); err != nil {
 					return err
 				}
 			}
@@ -77,7 +77,7 @@ func scenario(k int, ps []player) error {
 				return fmt.Errorf("待领 %d，预期 %d", len(sets[i]), expected)
 			}
 		} else {
-			ids[i], err = send(s.id, fmt.Sprintf("%s%d", prefix, i), material)
+			ids[i], err = mailer.send(s.id, fmt.Sprintf("%s%d", prefix, i), material)
 		}
 		return err
 	}); err != nil {
@@ -205,7 +205,7 @@ func reconnect(k int, s *player, title string) error {
 		s.close()
 		time.Sleep(2 * time.Second)
 	}
-	id, err := send(s.id, title, material)
+	id, err := mailer.send(s.id, title, material)
 	if err != nil {
 		return err
 	}
@@ -246,7 +246,7 @@ func (s *player) fullBag(title string) error {
 			return err
 		}
 	}
-	id, err := send(s.id, title, item)
+	id, err := mailer.send(s.id, title, item)
 	if err != nil {
 		return err
 	}

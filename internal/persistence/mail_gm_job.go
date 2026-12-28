@@ -135,9 +135,13 @@ func RunGMMailBatch(ctx context.Context, notify func(GMMailNotification)) (bool,
 	if failures >= 5 || errors.Is(err, ErrMailInvalid) || errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, gorm.ErrDuplicatedKey) || isDuplicateEntry(err) {
 		status = "paused"
 	}
-	detail := []rune(err.Error())
+	// 历史任务可能含驱动原文。新失败从写入时起只保存固定分类。
+	detail := "投递暂时失败"
+	if status == "paused" {
+		detail = "投递暂停，请核查目标与任务记录"
+	}
 	changes := map[string]any{"failed": len(targets), "status": status, "retries": job.Retries + 1,
-		"consecutive_failures": failures, "last_error": string(detail[:min(len(detail), 512)])}
+		"consecutive_failures": failures, "last_error": detail}
 	if status == "paused" {
 		// 只有成功把任务切到暂停的节点才会增加版本。
 		changes["pause_version"] = gorm.Expr("pause_version + 1")

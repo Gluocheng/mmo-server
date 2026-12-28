@@ -201,16 +201,23 @@ func (a *App) handleOpsLogs(w http.ResponseWriter, r *http.Request) {
 	to, _ := parseInt64Query(r, "to")
 	page, _ := parseInt64Query(r, "page")
 	pageSize, _ := parseInt64Query(r, "pageSize")
+	// 只将唯一、未混带令牌的具名 Cookie 身份交给查询层复核。过期回退令牌时没有账号编号。
+	id, ok := identityFrom(r)
+	var viewer *persistence.GMSession
+	if ok && id.UserID > 0 && len(r.CookiesNamed(gmSessionCookie)) == 1 && len(r.Header.Values("X-GM-Token")) == 0 && len(r.Header.Values("Authorization")) == 0 {
+		viewer = &persistence.GMSession{UserID: id.UserID, Username: id.Username, Role: id.Role}
+	}
 	list, total, p, ps, err := persistence.ListGMOpLogs(persistence.GMOpLogFilter{
-		Operator: r.URL.Query().Get("operator"),
-		Action:   r.URL.Query().Get("action"),
-		FromUnix: from,
-		ToUnix:   to,
-		Page:     int(page),
-		PageSize: int(pageSize),
+		MailViewer: viewer,
+		Operator:   r.URL.Query().Get("operator"),
+		Action:     r.URL.Query().Get("action"),
+		FromUnix:   from,
+		ToUnix:     to,
+		Page:       int(page),
+		PageSize:   int(pageSize),
 	})
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, errorRsp{Code: code.LoginFail, Message: err.Error()})
+		writeJSON(w, http.StatusInternalServerError, errorRsp{Code: code.LoginFail, Message: "operation log query failed"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

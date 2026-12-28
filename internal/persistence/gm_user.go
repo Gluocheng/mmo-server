@@ -14,6 +14,7 @@ import (
 	clog "github.com/cherry-game/cherry/logger"
 	"github.com/example/mmo-server/internal/code"
 	"github.com/example/mmo-server/internal/persistence/model"
+	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
 
@@ -30,13 +31,14 @@ const (
 )
 
 var (
-	ErrGMUserNotFound = errors.New("gm user not found")
-	ErrGMUserDisabled = errors.New("gm user disabled")
-	ErrGMUserExists   = errors.New("gm user exists")
-	ErrGMLastAdmin    = errors.New("cannot disable last admin")
-	ErrGMInvalidRole  = errors.New("invalid gm role")
-	ErrGMWeakPassword = errors.New("password too short")
-	ErrGMSessionGone  = errors.New("gm session not found")
+	ErrGMUserNotFound       = errors.New("gm user not found")
+	ErrGMUserDisabled       = errors.New("gm user disabled")
+	ErrGMUserExists         = errors.New("gm user exists")
+	ErrGMLastAdmin          = errors.New("cannot disable last admin")
+	ErrGMInvalidRole        = errors.New("invalid gm role")
+	ErrGMWeakPassword       = errors.New("password too short")
+	ErrGMSessionGone        = errors.New("gm session not found")
+	ErrGMSessionUnavailable = errors.New("gm session unavailable")
 )
 
 // GMUserView 对外用户视图，不含密码。
@@ -298,7 +300,8 @@ func PutGMSession(token string, sess GMSession, ttl time.Duration) error {
 	return nil
 }
 
-// GetGMSession 读取未过期会话。
+// GetGMSession 仅在确认会话不存在或已过期时返回 ErrGMSessionGone。
+// 读取失败或会话内容无法验证时不透传底层错误，调用方不得清除 Cookie 或改用令牌。
 func GetGMSession(token string) (*GMSession, error) {
 	if token == "" {
 		return nil, ErrGMSessionGone
@@ -308,8 +311,11 @@ func GetGMSession(token string) (*GMSession, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		s, err := rdb.Get(ctx, gmSessKey(token)).Result()
-		if err != nil {
+		if errors.Is(err, redis.Nil) {
 			return nil, ErrGMSessionGone
+		}
+		if err != nil {
+			return nil, ErrGMSessionUnavailable
 		}
 		raw = s
 	} else {
@@ -326,8 +332,8 @@ func GetGMSession(token string) (*GMSession, error) {
 		gmSessMu.Unlock()
 	}
 	var sess GMSession
-	if err := json.Unmarshal([]byte(raw), &sess); err != nil {
-		return nil, err
+	if err := json.Unmarshal([]byte(raw), &sess); err != nil || sess.UserID <= 0 || sess.Username == "" || !validGMRole(sess.Role) {
+		return nil, ErrGMSessionUnavailable
 	}
 	return &sess, nil
 }
@@ -411,12 +417,14 @@ type GMOpLogView struct {
 
 // GMOpLogFilter 操作日志筛选。
 type GMOpLogFilter struct {
-	Operator string
-	Action   string
-	FromUnix int64
-	ToUnix   int64
-	Page     int
-	PageSize int
+	// MailViewer 仅由鉴权层传入具名 Cookie 身份，查询时还须验证当前账号。
+	MailViewer *GMSession
+	Operator   string
+	Action     string
+	FromUnix   int64
+	ToUnix     int64
+	Page       int
+	PageSize   int
 }
 
 // ListGMOpLogs 分页查询审计；page 从 1 起，pageSize 默认 20、最大 100。
@@ -436,6 +444,15 @@ func ListGMOpLogs(f GMOpLogFilter) (list []GMOpLogView, total int64, page, pageS
 		pageSize = 100
 	}
 	q := db.Model(&model.GMOpLog{})
+	// 计数、分页和明细共用可见范围，显式指定 action 也不能覆盖该限制。
+	if v := f.MailViewer; v != nil && v.UserID > 0 && v.Username != "" && validGMRole(v.Role) {
+		// 两条查询各自复核账号，避免预查后账号已禁用。HEX 让 MySQL 和 SQLite 都按字节匹配。
+		active := db.Model(&model.GMUser{}).Select("1").
+			Where("id = ? AND disabled = ? AND HEX(username) = HEX(?) AND HEX(role) = HEX(?)", v.UserID, false, v.Username, v.Role)
+		q = q.Where("(action NOT LIKE ? OR EXISTS (?))", "mail.%", active)
+	} else {
+		q = q.Where("action NOT LIKE ?", "mail.%")
+	}
 	if op := strings.TrimSpace(f.Operator); op != "" {
 		q = q.Where("operator = ?", op)
 	}

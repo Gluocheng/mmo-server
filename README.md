@@ -240,7 +240,15 @@ Vue 3 + Naive UI 单页应用由 GM 进程同源托管（构建产物嵌入 `int
 
 空表时用环境变量 `GM_BOOTSTRAP_USER` / `GM_BOOTSTRAP_PASSWORD` 种子管理员（脚本与 Docker 默认即上表）。**生产必须改掉默认密码。** 登录后可查账号/角色/背包、发道具、扣道具、封号、禁言、踢下线、看在线、发公告、调游戏时间、强制维护、配表热更、查操作记录；管理员可开运营号。源码在 `web/gm-console/`。`scripts/start.ps1 -Build` 会先 `npm run build`；Docker 镜像构建含 Node 阶段。本地热更新：`cd web/gm-console && npm install && npm run dev`（把 `/gm` 代理到本机 `:9080`）。
 
-浏览器走账号密码 + HttpOnly Cookie。脚本/CI 仍可用共享密钥：请求头 `X-GM-Token` 或 `Authorization: Bearer`（默认 `dev-gm-token`，记审计操作者为 `system`）。`GET /gm/health` 与登录接口免鉴权。写操作的 `operator` 来自会话用户名，不再信任 `X-GM-Operator`。
+浏览器登录后使用 HttpOnly Cookie。`GET /gm/health` 与登录接口免鉴权。支持脚本调用的接口可单独使用 `X-GM-Token` 或 `Authorization: Bearer`，权限依接口而定。服务端确定操作者，不信任 `X-GM-Operator`。下方其他模块的令牌示例不能用于发信。
+
+### GM 邮件管理 V1
+
+登录控制台后打开「邮件管理」`/mail`。具名 `operator` 可查邮件、查领取、跟踪任务和核对角色后单发。`admin` 还可手输「确认全服发送」创建全服任务，或排障后恢复暂停任务。全服包含离线角色，发出不可撤回。
+
+- 使用登录会话先取 `GET /gm/mail/context`。单发、全服、恢复均须带 `X-GM-Mail-User-Id`、`X-GM-Mail-Route`、`X-GM-Mail-Target`，分别取预览时的 userId、remoteSubject、targetId。请求号为 `<targetId>:<UUID>`。邮件接口拒绝混带 Cookie 和令牌，共享令牌只可 `GET /gm/mail/job?jobId=…` 查状态与计数。
+- 结果不明时留存原号，同人同目标核对后按原参数重试。恢复后重新查任务。切换版本前暂停邮件写入，旧未决单先人工对账，不得换号或跨库重发。
+- 详见[接口与示例](docs/plans/2026-12-14-mail.md#82-运营接口)及[操作与验收边界](docs/plans/2026-12-14-mail.md#十四gm-控制台-v1)。`ltmail` 仅供隔离压测，改用 `-gm-admin-file` 指定专用私有配置，见[邮箱设计](docs/plans/2026-12-14-mail.md)附录 A。
 
 ### 配置热更
 
@@ -324,11 +332,11 @@ Docker 预发布 GM 端口为 `19080`。发奖/扣道具不要求玩家在线；
 
 ```
 HTTP /gm/*  →  gm 进程（鉴权）  →  NATS Request (ClusterPacket)
-  →  game 节点 ActorGM.{config|account|player|bag|world|time}  →  NATS Response
+  →  game 节点 ActorGM.{config|account|player|bag|world|time|mail}  →  NATS Response
   →  gm 进程  →  JSON 返回
 ```
 
-GM 通过 `cherry-{prefix}.remote.game.{gameNodeID}` subject 向 game 节点发送 Cherry `ClusterPacket`。调时间额外请求 `cherry-{prefix}.remote.login.{loginNodeID}`（`{login}.session.setGameTime`）。运营发奖/扣道具走 persistence，不经过玩家 `game.bag.add`。
+GM 通过 `cherry-{prefix}.remote.game.{gameNodeID}` subject 向 game 节点发送 Cherry `ClusterPacket`。邮件管理统一调用 `gm.mail` 的 `manageV1` 方法。调时间额外请求 `cherry-{prefix}.remote.login.{loginNodeID}`（`{login}.session.setGameTime`）。运营发奖/扣道具走 persistence，不经过玩家 `game.bag.add`。
 
 ## 客户端协议（Pomelo + Protobuf）
 

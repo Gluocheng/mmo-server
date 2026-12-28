@@ -124,7 +124,8 @@ func (a *App) Run() error {
 
 // connectNATS 禁止将 URL 中的认证信息或原始连接错误写入日志。
 func connectNATS(address string) (*nats.Conn, error) {
-	nc, err := nats.Connect(address, nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) { clog.Warn("gm: NATS 异步错误") }))
+	// GM 请求一旦断连便立即拒绝，禁止重连后补发已超时的管理指令。
+	nc, err := nats.Connect(address, nats.ReconnectBufSize(-1), nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) { clog.Warn("gm: NATS 异步错误") }))
 	if err != nil {
 		return nil, fmt.Errorf("gm nats connect 失败")
 	}

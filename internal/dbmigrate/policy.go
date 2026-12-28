@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -14,6 +15,8 @@ import (
 type Policy struct {
 	auto    bool
 	release Release
+	// 多个连接（包括重连）共享首次握手锁定的开发玩家库身份。
+	player *atomic.Pointer[Binding]
 }
 
 // ResolvePolicy 默认版本化，只有显式开发模式且不存在相冲突的作业参数时才开放自动迁移。
@@ -23,7 +26,7 @@ func ResolvePolicy(env, mode, deploy, releaseFile string) (Policy, error) {
 		if env != "mmo-dev" || (deploy != "" && deploy != env) || releaseFile != "" {
 			return Policy{}, invalid("schema_mode", "mysql.schema_mode", "仅开发环境可显式启用 auto，禁止同时指定发布单")
 		}
-		return Policy{auto: true}, nil
+		return Policy{auto: true, player: new(atomic.Pointer[Binding])}, nil
 	case "", "versioned":
 		if env == "" || env != deploy || releaseFile == "" {
 			return Policy{}, invalid("release_identity", "release", "缺少发布单或部署环境与 profile 不符")
@@ -93,6 +96,12 @@ func (p Policy) OpenNodePool(ctx context.Context, role, dsn string) (*sql.DB, er
 	}
 	pool := sql.OpenDB(checkedConnector{connector, func(ctx context.Context, c *sql.Conn) error {
 		if p.auto {
+			if role == "player" {
+				if err := p.pinPlayer(ctx, c, b.Database); err != nil {
+					return err
+				}
+				return CheckDevelopment(ctx, c)
+			}
 			// 开发库没有发布绑定，仍须在探测保留表前检查会话。
 			var auto bool
 			if err := c.QueryRowContext(ctx, "SELECT @@session.autocommit").Scan(&auto); err != nil {

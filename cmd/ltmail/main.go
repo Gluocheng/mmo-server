@@ -2,6 +2,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -15,16 +16,17 @@ import (
 )
 
 var (
-	edges = flag.Bool("edges", false, "在独立测试角色上验证满包跳过和批量领取中断续领")
-	smoke = flag.Bool("smoke", false, "单独验证新信推送、红点和读删操作")
-	addr  = flag.String("addr", "gate-entry:10100", "网关地址")
-	gm    = flag.String("gm", "http://gm:9080", "GM 地址")
-	token = flag.String("token", "dev-gm-token", "GM 令牌")
-	which = flag.Int("case", 0, "25 至 31，0 按序执行全部")
-	seed  = flag.String("seed", "", "LT29 已预填的邮件标题前缀，每人恰好 50 封，每封 1 个 1002")
-	take  = flag.String("take", "game.mail.take", "单封领取路由")
-	batch = flag.String("batch", "game.mail.takeAll", "一键领取路由")
-	runID = fmt.Sprintf("%x", time.Now().UnixNano())
+	edges     = flag.Bool("edges", false, "在独立测试角色上验证满包跳过和批量领取中断续领")
+	smoke     = flag.Bool("smoke", false, "单独验证新信推送、红点和读删操作")
+	addr      = flag.String("addr", "", "可选，必须与预设 gateway 完全一致")
+	gm        = flag.String("gm", "", "可选，必须与预设 gm 完全一致")
+	adminFile = flag.String("gm-admin-file", "", "必填，隔离压测专用私有 JSON 文件，包含 gm、gateway、username、password、userId（字符串）、environment、remoteSubject、targetId")
+	which     = flag.Int("case", 0, "25 至 31，0 按序执行全部")
+	seed      = flag.String("seed", "", "LT29 已预填的邮件标题前缀，每人恰好 50 封，每封 1 个 1002")
+	take      = flag.String("take", "game.mail.take", "单封领取路由")
+	batch     = flag.String("batch", "game.mail.takeAll", "一键领取路由")
+	runID     = fmt.Sprintf("%x", time.Now().UnixNano())
+	mailer    *gmSession
 )
 
 type player struct {
@@ -43,15 +45,25 @@ func main() {
 }
 
 // run 固定账号，分开执行各用例也能复用同一组角色。
-func run() error {
+func run() (err error) {
+	if *which != 0 && (*which < 25 || *which > 31) {
+		return fmt.Errorf("无效 case %d", *which)
+	}
+	// 每条压测路径都必须先核实目标。登录失败不得继续创建玩家或进入网关。
+	mailer, err = openGM(*adminFile, *gm, *addr)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if logoutErr := mailer.logout(); logoutErr != nil {
+			err = fmt.Errorf("GM 测试会话注销失败，压测结果 %v", err)
+		}
+	}()
 	if *edges {
 		return checkEdges()
 	}
 	if *smoke {
 		return checkInbox()
-	}
-	if *which != 0 && (*which < 25 || *which > 31) {
-		return fmt.Errorf("无效 case %d", *which)
 	}
 	n := 200
 	if *which == 27 || *which >= 30 {
@@ -97,7 +109,7 @@ func (s *player) close() {
 // login 首次创建，重连时必须进入原角色。
 func (s *player) login() error {
 	s.c = client.New(client.WithRequestTimeout(60 * time.Second))
-	if err := s.c.ConnectToWS(*addr, ""); err != nil {
+	if err := s.c.ConnectToWS(mailer.Gateway, ""); err != nil {
 		return err
 	}
 	name := fmt.Sprintf("ltmail%03d", s.index)
@@ -133,6 +145,10 @@ func (s *player) login() error {
 func (s *player) call(route string, in, out any) error {
 	m, err := s.c.Request(route, in)
 	if err != nil {
+		// 客户端错误包含原请求体。登录失败只保留诊断码，绝不回显密码和访问令牌。
+		if route == "gate.user.issueToken" || route == "gate.user.login" {
+			return fmt.Errorf("%s statusCode = %d", route, status(err))
+		}
 		return err
 	}
 	if out == nil {
@@ -180,17 +196,19 @@ func parallel(label string, n int, duplicate int32, fn func(int) error) error {
 	wall := time.Since(t)
 	slices.Sort(lat)
 	counts := map[int32]int{}
-	var first error
+	// 按提交序号汇总，不能让先出现的失败遮住同批其他未决发信的原请求号。
+	// 单笔 GM 错误已由 request 脱敏，这里不附加请求参数或响应体。
+	var failures []error
 	for i, err := range errs {
 		c := status(err)
 		counts[c]++
-		if c != 0 && c != duplicate && first == nil {
-			first = fmt.Errorf("%s[%d]: %w", label, i, err)
+		if c != 0 && c != duplicate {
+			failures = append(failures, fmt.Errorf("%s[%d]: %w", label, i, err))
 		}
 	}
 	fmt.Printf("%s n=%d wall=%v p95=%v p99=%v 码分布=%v\n", label, n, wall, lat[(95*n-1)/100], lat[(99*n-1)/100], counts)
-	if first != nil {
-		return first
+	if len(failures) > 0 {
+		return errors.Join(failures...)
 	}
 	if duplicate != 0 && counts[0] != 1 {
 		return fmt.Errorf("期望成功 1 次，实际 %d", counts[0])

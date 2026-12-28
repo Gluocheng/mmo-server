@@ -3,6 +3,7 @@ package gmapp
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -45,16 +46,20 @@ func sessionTokenFrom(r *http.Request) string {
 	return ""
 }
 
-func (a *App) authorizeRequest(r *http.Request) (Identity, bool) {
+// authorizeRequest 仅在未提供会话或确认会话过期时允许通用接口回退共享令牌。
+func (a *App) authorizeRequest(r *http.Request) (Identity, error) {
 	if tok := sessionTokenFrom(r); tok != "" {
 		sess, err := persistence.GetGMSession(tok)
-		if err == nil && sess != nil && sess.Username != "" {
+		if err == nil {
 			return Identity{
 				UserID:      sess.UserID,
 				Username:    sess.Username,
 				Role:        sess.Role,
 				DisplayName: sess.DisplayName,
-			}, true
+			}, nil
+		}
+		if !errors.Is(err, persistence.ErrGMSessionGone) {
+			return Identity{}, err
 		}
 	}
 	if a.token != "" && a.tokenOK(r) {
@@ -62,9 +67,9 @@ func (a *App) authorizeRequest(r *http.Request) (Identity, bool) {
 			Username:    persistence.GMSystemOperator,
 			Role:        persistence.GMRoleOperator,
 			DisplayName: persistence.GMSystemOperator,
-		}, true
+		}, nil
 	}
-	return Identity{}, false
+	return Identity{}, persistence.ErrGMSessionGone
 }
 
 func (a *App) tokenOK(r *http.Request) bool {
@@ -84,8 +89,12 @@ func (a *App) tokenOK(r *http.Request) bool {
 
 func (a *App) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, ok := a.authorizeRequest(r)
-		if !ok {
+		id, err := a.authorizeRequest(r)
+		if err != nil {
+			if !errors.Is(err, persistence.ErrGMSessionGone) {
+				writeJSON(w, http.StatusServiceUnavailable, errorRsp{Code: code.LoginFail, Message: "session unavailable"})
+				return
+			}
 			writeJSON(w, http.StatusUnauthorized, errorRsp{
 				Code:    code.GmUnauthorized,
 				Message: "unauthorized",

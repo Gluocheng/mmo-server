@@ -69,8 +69,8 @@ func UseMemoryDBForTest(t *testing.T) *gorm.DB {
 	return gdb
 }
 
-// UseRedisForTest 挂接 miniredis 作为全局 rdb；须在 UseMemoryDBForTest 之后调用。
-func UseRedisForTest(t *testing.T) {
+// UseRedisForTest 在 UseMemoryDBForTest 后挂接独立的 miniredis，返回实例以便模拟故障或推进 TTL。
+func UseRedisForTest(t *testing.T) *miniredis.Miniredis {
 	t.Helper()
 	mr := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
@@ -91,4 +91,5 @@ func UseRedisForTest(t *testing.T) {
 		rdb = oldRDB
 		cfg = oldCfg
 	})
+	return mr
 }

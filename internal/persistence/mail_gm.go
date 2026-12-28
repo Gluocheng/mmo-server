@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/example/mmo-server/internal/code"
+	"github.com/example/mmo-server/internal/gmmail"
 	"github.com/example/mmo-server/internal/gtime"
 	"github.com/example/mmo-server/internal/persistence/model"
 	pb "github.com/example/mmo-server/internal/protocolpb/gen"
@@ -59,7 +60,7 @@ func normalizeGMMail(req *pb.GmMailSendRequest, all bool) (*pb.GmMailSendRequest
 			return nil, false
 		}
 		if counts[it.ItemId] == 0 {
-			if len(ids) >= min(cfg.MaxItems, 10) {
+			if len(ids) >= 10 {
 				return nil, false
 			}
 			ids = append(ids, it.ItemId)
@@ -103,21 +104,16 @@ func replayGMMail(tx *gorm.DB, r *pb.GmMailSendRequest, hash, source string) (*p
 	return out, code.OK
 }
 
-// SendGMMail 原子创建共享内容及个人收件记录或全服任务。重放不重复通知。
-func SendGMMail(ctx context.Context, req *pb.GmMailSendRequest, all bool, notify func(GMMailNotification)) (*pb.GmMailSendResponse, int32) {
-	return sendMail(ctx, "gm", req, all, notify)
-}
-
 // SendSystemMail 仅供服务端系统和活动调用，按来源隔离业务号，禁止冒用 GM 或击杀奖励来源。
 func SendSystemMail(ctx context.Context, source string, req *pb.GmMailSendRequest, all bool, notify func(GMMailNotification)) (*pb.GmMailSendResponse, int32) {
 	if source != "system" && source != "activity" {
 		return nil, code.MailInvalid
 	}
-	return sendMail(ctx, source, req, all, notify)
+	return sendMail(ctx, source, req, all, notify, nil)
 }
 
 // sendMail 复用个人投递和全服快照事务，来源由调用方固定。
-func sendMail(ctx context.Context, source string, req *pb.GmMailSendRequest, all bool, notify func(GMMailNotification)) (*pb.GmMailSendResponse, int32) {
+func sendMail(ctx context.Context, source string, req *pb.GmMailSendRequest, all bool, notify func(GMMailNotification), a *gmmail.Access) (*pb.GmMailSendResponse, int32) {
 	r, ok := normalizeGMMail(req, all)
 	if !ok {
 		return nil, code.MailInvalid
@@ -130,80 +126,134 @@ func sendMail(ctx context.Context, source string, req *pb.GmMailSendRequest, all
 	if err := ensureDB(); err != nil {
 		return nil, code.MailFailed
 	}
-	base := DBFromContext(ctx).WithContext(ctx)
-	if out, c := replayGMMail(base, r, hash, source); out != nil || c != code.OK {
-		return out, c
-	}
-	// 仅对新发信应用当前配置，历史业务号在缩容后仍能重放。
-	if !mailAttachmentsFit(source, r) {
-		return nil, code.MailInvalid
+	op := "send"
+	if all {
+		op = "send-all"
 	}
 	out := new(pb.GmMailSendResponse)
-	err = WithinTx(ctx, func(tc context.Context) error {
+	var c int32
+	var replay bool
+	err = mailOperationTx(ctx, op, a, func(tc context.Context) error {
 		tx := DBFromContext(tc)
-		now := gtime.Now()
-		expiry := now.Add(time.Duration(r.Days) * 24 * time.Hour)
-		m := model.Mail{Source: source, MailType: source, BusinessID: r.RequestId, RequestHash: hash, Title: r.Title, Content: r.Content, Sender: r.Sender, CreatedAt: now, ExpireAt: &expiry}
-		if all {
-			m.MailType = source + "_all"
+		old, result := replayGMMail(tx, r, hash, source)
+		if result != code.OK {
+			c = result
+			return nil
 		}
-		if err := tx.Create(&m).Error; err != nil {
-			return err
+		if old != nil {
+			out, replay = old, true
+			return recordSend(tx, a, op, r, out, true)
 		}
-		out.MailId = m.ID
-		var items []model.MailAttachment
-		for _, it := range r.Items {
-			items = append(items, model.MailAttachment{MailID: m.ID, ItemID: it.ItemId, Count: it.Count})
+		// 动态种类上限、道具定义和容量只对新建生效，配置缩容不能导致已提交的原单查不到。
+		if len(r.Items) > MailSettings().MaxItems || !mailAttachmentsFit(source, r) {
+			return ErrMailInvalid
 		}
-		if len(items) > 0 {
-			if err := tx.Create(&items).Error; err != nil {
-				return err
-			}
+		if e := createMail(tc, source, r, all, notify, hash, out); e != nil {
+			return e
 		}
-		if all {
-			job := model.MailDeliveryJob{MailID: m.ID, Status: "pending"}
-			if err := tx.Create(&job).Error; err != nil {
-				return err
-			}
-			// 一次写入所有未删除角色，后续批次不再扫描实时角色表。
-			result := tx.Exec("INSERT INTO mail_delivery_targets (job_id, player_id, uid) SELECT ?, player_id, uid FROM players WHERE deleted_at IS NULL", job.ID)
-			if result.Error != nil {
-				return result.Error
-			}
-			job.Total = result.RowsAffected
-			if job.Total == 0 {
-				job.Status = "completed"
-			}
-			out.JobId = job.ID
-			return tx.Save(&job).Error
-		}
-		var player model.Player
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("player_id = ? AND deleted_at IS NULL", r.PlayerId).Take(&player).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errGMPlayerMissing
-		}
-		if err != nil {
-			return err
-		}
-		pm, err := DeliverMail(tc, player.PlayerID, m.ID, nil)
-		if err != nil {
-			return err
-		}
-		out.PlayerMailId = pm.ID
-		if notify != nil {
-			AfterCommit(tc, func(context.Context) { notify(GMMailNotification{player.UID, player.PlayerID, pm.ID}) })
-		}
-		return nil
+		return recordSend(tx, a, op, r, out, false)
 	})
 	if err == nil {
+		if c != code.OK {
+			return nil, c
+		}
 		return out, code.OK
 	}
 	if errors.Is(err, errGMPlayerMissing) {
 		return nil, code.PlayerNotFound
 	}
-	// 并发请求可能在首次查询后抢先提交，以唯一键最终结果为准。
-	if old, c := replayGMMail(base, r, hash, source); old != nil || c != code.OK {
-		return old, c
+	if errors.Is(err, errMailAccess) || errors.Is(err, errMailTarget) || errors.Is(err, errMailUnverified) {
+		return nil, mailAccessCode(err)
+	}
+	if replay || errors.Is(err, ErrMailInvalid) {
+		return nil, MailErrorCode(err)
+	}
+	// 唯一键竞争或提交回执丢失时，另开已核验的事务。自己的首次提交已有创建审计。
+	var confirmed *pb.GmMailSendResponse
+	check := mailOperationTx(ctx, op, a, func(tc context.Context) error {
+		tx := DBFromContext(tc)
+		confirmed, c = replayGMMail(tx, r, hash, source)
+		if c == code.OK && confirmed != nil && confirmed.MailId != out.MailId {
+			return recordSend(tx, a, op, r, confirmed, true)
+		}
+		return nil
+	})
+	if check != nil {
+		return nil, code.MailFailed
+	}
+	if confirmed != nil || c != code.OK {
+		return confirmed, c
 	}
 	return nil, MailErrorCode(err)
+}
+
+// recordSend 原子写创建或重放审计。账号和目标来自校验上下文，摘要不依赖操作人。
+func recordSend(tx *gorm.DB, a *gmmail.Access, op string, r *pb.GmMailSendRequest, out *pb.GmMailSendResponse, replay bool) error {
+	if a == nil {
+		return nil
+	}
+	action := "mail." + op
+	if replay {
+		action += ".replay"
+	}
+	detail := fmt.Sprintf("userId=%d targetId=%s requestId=%s mailId=%d playerMailId=%d jobId=%d", a.UserID, a.TargetID, r.RequestId, out.MailId, out.PlayerMailId, out.JobId)
+	return tx.Create(&model.GMOpLog{Operator: a.Username, Action: action, TargetPlayerID: r.PlayerId, Detail: detail, ResultCode: code.OK}).Error
+}
+
+// createMail 在已完成目标、身份和幂等校验的事务中创建共享内容与投递记录。
+func createMail(tc context.Context, source string, r *pb.GmMailSendRequest, all bool, notify func(GMMailNotification), hash string, out *pb.GmMailSendResponse) error {
+	tx := DBFromContext(tc)
+	now := gtime.Now()
+	expiry := now.Add(time.Duration(r.Days) * 24 * time.Hour)
+	m := model.Mail{Source: source, MailType: source, BusinessID: r.RequestId, RequestHash: hash, Title: r.Title, Content: r.Content, Sender: r.Sender, CreatedAt: now, ExpireAt: &expiry}
+	if all {
+		m.MailType = source + "_all"
+	}
+	if err := tx.Create(&m).Error; err != nil {
+		return err
+	}
+	out.MailId = m.ID
+	var items []model.MailAttachment
+	for _, it := range r.Items {
+		items = append(items, model.MailAttachment{MailID: m.ID, ItemID: it.ItemId, Count: it.Count})
+	}
+	if len(items) > 0 {
+		if err := tx.Create(&items).Error; err != nil {
+			return err
+		}
+	}
+	if all {
+		job := model.MailDeliveryJob{MailID: m.ID, Status: "pending"}
+		if err := tx.Create(&job).Error; err != nil {
+			return err
+		}
+		// 一次写入所有未删除角色，后续批次不再扫描实时角色表。
+		result := tx.Exec("INSERT INTO mail_delivery_targets (job_id, player_id, uid) SELECT ?, player_id, uid FROM players WHERE deleted_at IS NULL", job.ID)
+		if result.Error != nil {
+			return result.Error
+		}
+		job.Total = result.RowsAffected
+		if job.Total == 0 {
+			job.Status = "completed"
+		}
+		out.JobId = job.ID
+		return tx.Save(&job).Error
+	}
+	var player model.Player
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("player_id = ? AND deleted_at IS NULL", r.PlayerId).Take(&player).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return errGMPlayerMissing
+	}
+	if err != nil {
+		return err
+	}
+	pm, err := DeliverMail(tc, player.PlayerID, m.ID, nil)
+	if err != nil {
+		return err
+	}
+	out.PlayerMailId = pm.ID
+	if notify != nil {
+		AfterCommit(tc, func(context.Context) { notify(GMMailNotification{player.UID, player.PlayerID, pm.ID}) })
+	}
+	return nil
 }

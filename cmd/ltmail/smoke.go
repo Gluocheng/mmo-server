@@ -45,7 +45,7 @@ func checkInbox() error {
 			}
 		}
 	})
-	id, err := send(s.id, title, 0)
+	id, err := mailer.send(s.id, title, 0)
 	if err != nil {
 		return err
 	}

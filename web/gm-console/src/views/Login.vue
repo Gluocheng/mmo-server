@@ -1,7 +1,7 @@
 <template>
   <div class="login-wrap">
     <n-card title="GM 控制台" style="width: 380px" :bordered="false">
-      <p class="hint">使用运营账号登录。开发环境默认管理员 <code>admin</code> / <code>admin123</code>，上线后请立即改密。</p>
+      <p class="hint">使用具名运营账号登录。</p>
       <n-form @submit.prevent="submit">
         <n-form-item label="用户名">
           <n-input v-model:value="username" placeholder="用户名" autocomplete="username" @keyup.enter="submit" />
@@ -26,7 +26,7 @@
 <script setup>
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { login } from '../auth.js'
+import { localDestination, login } from '../auth.js'
 
 const router = useRouter()
 const route = useRoute()
@@ -36,6 +36,7 @@ const error = ref('')
 const busy = ref(false)
 
 async function submit() {
+  if (busy.value) return
   error.value = ''
   if (!username.value.trim() || !password.value) {
     error.value = '请填写用户名和密码'
@@ -48,10 +49,10 @@ async function submit() {
       error.value = r.http === 401 ? '用户名或密码错误' : r.message || '登录失败'
       return
     }
-    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
-    await router.replace(redirect === '/login' ? '/' : redirect)
-  } catch (e) {
-    error.value = e.message || '登录失败'
+    const redirect = localDestination(route.query.redirect)
+    await router.replace(router.resolve(redirect).path === '/login' ? '/' : redirect)
+  } catch {
+    error.value = '暂时无法确认登录结果，请检查网络后重试'
   } finally {
     busy.value = false
   }
