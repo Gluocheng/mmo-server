@@ -168,7 +168,7 @@ function Start-GMNode {
         if ($detail) {
             throw "[gm] failed to start: $detail"
         }
-        throw "[gm] failed to start, see logs/gm.log (recompile with -Build if binary is stale)"
+        throw "[gm] failed to start, see logs/gm.stderr.log (recompile with -Build if binary is stale)"
     }
     Write-Host "[gm] started (http=$HTTPAddr, game=$GameNode)."
 }
@@ -276,7 +276,7 @@ function Start-MMONode {
         -WindowStyle Hidden | Out-Null
     Start-Sleep -Seconds $WaitSec
     if (-not (Get-Process -Name $ProcessName -ErrorAction SilentlyContinue)) {
-        throw "[$ProcessName] failed to start, see logs/$ProcessName.log"
+        throw "[$ProcessName] failed to start, see logs/${ProcessName}_*.log"
     }
     Write-Host "[$ProcessName] started (node=$NodeID)."
 }
@@ -312,7 +312,7 @@ Write-GatewayAddresses $gates
 Start-GateEntry
 
 if (-not (Test-PortOpen $GMPort)) {
-    Write-Warning "[gm] $GMPort not open yet — check logs/gm.log"
+    Write-Warning "[gm] $GMPort not open yet - check logs/gm.stderr.log"
 } else {
     Write-Host "[gm] console http://127.0.0.1:$GMPort/  (admin / admin123，生产请改 bootstrap 密码)"
     Write-Host "[gm] api     http://127.0.0.1:$GMPort/gm/health"

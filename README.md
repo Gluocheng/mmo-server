@@ -132,12 +132,32 @@ powershell -ExecutionPolicy Bypass -File scripts/stop.ps1
 powershell -ExecutionPolicy Bypass -File scripts/stop.ps1 -StopNats
 ```
 
-日志目录：`logs/`（`master.log`、`gate.log`、`gate-2.log`、`login.log`、`login-2.log`、`game.log`、`gm.log`，与 profile 中 `ref_logger` 对应）。登录和网关都按 profile 里 `enable=true` 的节点启动。
+登录和网关都按 profile 里 `enable=true` 的节点启动。
 
 - 对外只连网关入口：`ws://127.0.0.1:10100`（`gate-entry` 按各网关当前连接数分配，满了返回 HTTP 503）
 - 网关进程：`gate-1` 听 `:10110`，`gate-2` 听 `:10111`。不要让客户端直接连这两个端口
 - GM 控制台：浏览器打开 `http://127.0.0.1:9080/`（默认账号 `admin` / `admin123`）
 - GM HTTP API：`http://127.0.0.1:9080/gm/*`
+
+#### 本机日志与清理
+
+`configs/mmo-cluster.json` 中的日志模板为 `logs/<节点名>_YYYY-MM-DD.log`，例如 `logs/game_2026-12-28.log`、`logs/login-2_2026-12-28.log`。文件名前缀由 `ref_logger` 对应的配置决定，分别为 `master`、`gate`、`gate-2`、`login`、`login-2`、`game`、`gm`。**运行中的节点重启后读取新配置，无需重新编译。**
+
+Cherry 文件日志按本机日期切分（`rotation_time=86400`），跨午夜后的第一条日志写入新文件。首次打开或切换文件时，框架按最后写入时间异步清理已满 7 天的匹配文件（`max_age=7`）。旧版无日期日志和 `.log.1` 等数字后缀文件不在自动清理范围内，可用下方脚本处理。
+
+独立 GM 进程目前使用控制台日志，`start.ps1` 将其标准错误写入 `logs/gm.stderr.log`，不参与按天切分。Docker 默认仍只输出到控制台。
+
+在仓库根目录执行以下命令。脚本默认只预览，确认列表后加 `-Apply` 才会删除文件。
+
+```powershell
+# 预览所有可清理日志（默认 -KeepDays 0）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\clean-logs.ps1
+# 预览并核对满 7 天的日志，再执行同一条件的清理
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\clean-logs.ps1 -KeepDays 7
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\clean-logs.ps1 -KeepDays 7 -Apply
+```
+
+在 `scripts` 目录运行时将路径换成 `.\clean-logs.ps1`。脚本只检查仓库 `logs/` 顶层，兼容日期日志、旧版 `game.log`、`*.stderr.log` 和数字轮转后缀（如 `.log.1`）。`-KeepDays N` 按最后写入时间保留最近 N × 24 小时。占用、只读、链接和重解析点会跳过，其他文件和子目录保持原样。
 
 ### 方式二：手动 `go run`
 

@@ -91,49 +91,63 @@
       "enable_console": false,
       "enable_write_file": true,
       "file_link_path": "",
-      "file_path_format": "logs/gate.log"
+      "file_path_format": "logs/gate_%Y-%m-%d.log",
+      "rotation_time": 86400,
+      "max_age": 7
     },
     "gate2_log": {
       "level": "debug",
       "enable_console": false,
       "enable_write_file": true,
       "file_link_path": "",
-      "file_path_format": "logs/gate-2.log"
+      "file_path_format": "logs/gate-2_%Y-%m-%d.log",
+      "rotation_time": 86400,
+      "max_age": 7
     },
     "login_log": {
       "level": "debug",
       "enable_console": false,
       "enable_write_file": true,
       "file_link_path": "",
-      "file_path_format": "logs/login.log"
+      "file_path_format": "logs/login_%Y-%m-%d.log",
+      "rotation_time": 86400,
+      "max_age": 7
     },
     "login2_log": {
       "level": "debug",
       "enable_console": false,
       "enable_write_file": true,
       "file_link_path": "",
-      "file_path_format": "logs/login-2.log"
+      "file_path_format": "logs/login-2_%Y-%m-%d.log",
+      "rotation_time": 86400,
+      "max_age": 7
     },
     "game_log": {
       "level": "debug",
       "enable_console": false,
       "enable_write_file": true,
       "file_link_path": "",
-      "file_path_format": "logs/game.log"
+      "file_path_format": "logs/game_%Y-%m-%d.log",
+      "rotation_time": 86400,
+      "max_age": 7
     },
     "master_log": {
       "level": "debug",
       "enable_console": false,
       "enable_write_file": true,
       "file_link_path": "",
-      "file_path_format": "logs/master.log"
+      "file_path_format": "logs/master_%Y-%m-%d.log",
+      "rotation_time": 86400,
+      "max_age": 7
     },
     "gm_log": {
       "level": "debug",
       "enable_console": false,
       "enable_write_file": true,
       "file_link_path": "",
-      "file_path_format": "logs/gm.log"
+      "file_path_format": "logs/gm_%Y-%m-%d.log",
+      "rotation_time": 86400,
+      "max_age": 7
     }
   },
   "mail": {
