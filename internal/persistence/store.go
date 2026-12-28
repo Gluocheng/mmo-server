@@ -3,11 +3,16 @@ package persistence
 import (
 	"context"
 	"fmt"
+	"net"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	clog "github.com/cherry-game/cherry/logger"
 	cprofile "github.com/cherry-game/cherry/profile"
+	"github.com/example/mmo-server/internal/dbmigrate"
 	"github.com/example/mmo-server/internal/gtime"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/driver/mysql"
@@ -17,12 +22,9 @@ import (
 
 type config struct {
 	mysqlDSN         string
-	configDSN        string
 	maxOpenConn      int
 	maxIdleConn      int
 	gameMaxOpenConn  int
-	configMaxOpen    int
-	configMaxIdle    int
 	cacheTTL         time.Duration
 	opTimeout        time.Duration
 	accessTTL        time.Duration
@@ -39,6 +41,11 @@ type config struct {
 const defaultMaxCharacters = 3
 
 var (
+	memoryTest bool
+	schemaOnce sync.Once
+	policy     dbmigrate.Policy
+	schemaErr  error
+	schemaFile string
 	once       sync.Once
 	initErr    error
 	db         *gorm.DB
@@ -51,21 +58,66 @@ var (
 	useGamePool bool
 )
 
+// ConfigureSchema 在加载节点 profile 后冻结数据库模式。只配置策略，不访问外部服务。
+// 延迟入口也会走相同的检查，版本化模式缺少发布单时失败关闭。
+func ConfigureSchema(releaseFile string) error {
+	schemaOnce.Do(func() {
+		if cprofile.Env() == "" {
+			schemaErr = fmt.Errorf("未加载数据库 profile")
+			return
+		}
+		schemaFile = releaseFile
+		mode := cprofile.GetConfig("mysql").GetString("schema_mode", "")
+		policy, schemaErr = dbmigrate.ResolvePolicy(cprofile.Env(), mode, os.Getenv("MMO_DEPLOY_ENV"), releaseFile)
+	})
+	if releaseFile != "" && releaseFile != schemaFile {
+		return fmt.Errorf("进程内禁止切换发布单")
+	}
+	return schemaErr
+}
+
+// Init 对业务库和 Redis 一次性初始化，仅开发模式执行自动迁移。
 func Init() error {
+	// 测试库由测试助手显式标记。即使未注入 Redis 也不能尝试真实服务或缓存一次失败。
+	if memoryTest {
+		if db == nil || rdb == nil {
+			return fmt.Errorf("内存测试库未注入 Redis")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if rdb.Ping(ctx).Err() != nil {
+			return fmt.Errorf("测试 Redis 不可用")
+		}
+		return nil
+	}
 	once.Do(func() {
+		if initErr = ConfigureSchema(""); initErr != nil {
+			return
+		}
 		cfg = loadConfig()
 		if cfg.mysqlDSN == "" {
 			initErr = fmt.Errorf("mysql.dsn is empty in profile")
 			return
 		}
 
+		rcfg := cprofile.GetConfig("redis")
+		address := strings.TrimSpace(rcfg.GetString("address", ""))
+		if policy.Auto() && address == "" {
+			address = "127.0.0.1:6379"
+		}
+		host, port, e := net.SplitHostPort(address)
+		number, badPort := strconv.ParseUint(port, 10, 16)
+		if e != nil || badPort != nil || number == 0 || strings.TrimSpace(host) == "" || net.ParseIP(host).IsUnspecified() {
+			initErr = fmt.Errorf("redis.address 必须指定主机和端口")
+			return
+		}
 		openN, idleN := cfg.maxOpenConn, cfg.maxIdleConn
 		if useGamePool {
 			// 游戏服突发查角色要同时握住这些连接，空闲数跟打开数对齐，避免队尾把连接还回去再等。
 			openN = cfg.gameMaxOpenConn
 			idleN = openN
 		}
-		gdb, err := openMySQL(cfg.mysqlDSN, openN, idleN)
+		gdb, err := openMySQL("player", cfg.mysqlDSN, openN, idleN)
 		if err != nil {
 			initErr = err
 			return
@@ -79,9 +131,8 @@ func Init() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 
-		rcfg := cprofile.GetConfig("redis")
 		rdb = redis.NewClient(&redis.Options{
-			Addr:         rcfg.GetString("address", "127.0.0.1:6379"),
+			Addr:         address,
 			Password:     rcfg.GetString("password", ""),
 			DB:           rcfg.GetInt("db", 0),
 			PoolSize:     rcfg.GetInt("pool_size", 16),
@@ -93,15 +144,17 @@ func Init() error {
 			_ = rdb.Close()
 			rdb = nil
 			_ = sqlDB.Close()
-			initErr = err
+			initErr = fmt.Errorf("Redis 连接失败")
 			return
 		}
-
-		if err = autoMigrateModels(gdb.WithContext(ctx)); err != nil {
+		if policy.Auto() {
+			err = autoMigrateModels(gdb.WithContext(ctx))
+		}
+		if err != nil {
 			_ = rdb.Close()
 			rdb = nil
 			_ = sqlDB.Close()
-			initErr = err
+			initErr = fmt.Errorf("业务库开发迁移失败")
 			return
 		}
 		gtime.LoadBiasFromRedis(ctx, rdb, cfg.keyPrefix)
@@ -119,26 +172,15 @@ func loadConfig() config {
 	if maxCharacters < 1 {
 		maxCharacters = 1
 	}
-	configOpen := my.GetInt("config_max_open_conns", 4)
-	if configOpen < 1 {
-		configOpen = 4
-	}
-	configIdle := my.GetInt("config_max_idle_conns", 2)
-	if configIdle < 1 || configIdle > configOpen {
-		configIdle = configOpen
-	}
 	gameOpen := my.GetInt("game_max_open_conns", 100)
 	if gameOpen < 1 {
 		gameOpen = 100
 	}
 	return config{
 		mysqlDSN:         my.GetString("dsn", ""),
-		configDSN:        my.GetString("config_dsn", ""),
 		maxOpenConn:      my.GetInt("max_open_conns", 20),
 		maxIdleConn:      my.GetInt("max_idle_conns", 10),
 		gameMaxOpenConn:  gameOpen,
-		configMaxOpen:    configOpen,
-		configMaxIdle:    configIdle,
 		cacheTTL:         time.Duration(rd.GetInt("cache_ttl_seconds", 600)) * time.Second,
 		opTimeout:        time.Duration(rd.GetInt("op_timeout_seconds", 2)) * time.Second,
 		accessTTL:        time.Duration(rd.GetInt("access_ttl_seconds", 900)) * time.Second,
@@ -207,22 +249,21 @@ func DB() (*gorm.DB, error) {
 	return db, nil
 }
 
-// ConfigDB 返回配置库连接，并在首次调用时迁移 cfg_*。
+// ConfigDB 首次调用时独立校验配置库，仅在开发模式迁移 cfg_*。
 // 登录节点不要调用。单测里两个句柄指向同一个 sqlite。
 func ConfigDB() (*gorm.DB, error) {
 	cfgOnce.Do(func() {
 		if cfgDB != nil {
 			return
 		}
-		dsn := cfg.configDSN
-		maxOpen := cfg.configMaxOpen
-		maxIdle := cfg.configMaxIdle
-		if dsn == "" {
-			my := cprofile.GetConfig("mysql")
-			dsn = my.GetString("config_dsn", "")
-			maxOpen = my.GetInt("config_max_open_conns", 4)
-			maxIdle = my.GetInt("config_max_idle_conns", 2)
+		if cfgInitErr = ConfigureSchema(""); cfgInitErr != nil {
+			return
 		}
+		// 目录可能独立或与 Init 并发首次访问，不能读取业务库初始化时才写入的 cfg。
+		my := cprofile.GetConfig("mysql")
+		dsn := my.GetString("config_dsn", "")
+		maxOpen := my.GetInt("config_max_open_conns", 4)
+		maxIdle := my.GetInt("config_max_idle_conns", 2)
 		if dsn == "" {
 			cfgInitErr = fmt.Errorf("mysql.config_dsn is empty in profile")
 			return
@@ -233,18 +274,21 @@ func ConfigDB() (*gorm.DB, error) {
 		if maxIdle < 1 || maxIdle > maxOpen {
 			maxIdle = maxOpen
 		}
-		gdb, err := openMySQL(dsn, maxOpen, maxIdle)
+		gdb, err := openMySQL("config", dsn, maxOpen, maxIdle)
 		if err != nil {
 			cfgInitErr = err
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		if err = autoMigrateConfig(gdb.WithContext(ctx)); err != nil {
+		if policy.Auto() {
+			err = autoMigrateConfig(gdb.WithContext(ctx))
+		}
+		if err != nil {
 			if sqlDB, dbErr := gdb.DB(); dbErr == nil {
 				_ = sqlDB.Close()
 			}
-			cfgInitErr = err
+			cfgInitErr = fmt.Errorf("配置库开发迁移失败")
 			return
 		}
 		cfgDB = gdb
@@ -259,20 +303,23 @@ func ConfigDB() (*gorm.DB, error) {
 }
 
 // openMySQL 打开一个 MySQL 连接并套上连接池上限。
-func openMySQL(dsn string, maxOpen, maxIdle int) (*gorm.DB, error) {
-	gdb, err := gorm.Open(mysql.Open(dsn), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
-	})
-	if err != nil {
-		return nil, err
-	}
-	sqlDB, err := gdb.DB()
+func openMySQL(role, dsn string, maxOpen, maxIdle int) (*gorm.DB, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	sqlDB, err := policy.OpenNodePool(ctx, role, dsn)
 	if err != nil {
 		return nil, err
 	}
 	sqlDB.SetMaxOpenConns(maxOpen)
 	sqlDB.SetMaxIdleConns(maxIdle)
 	sqlDB.SetConnMaxLifetime(time.Hour)
+	gdb, err := gorm.Open(mysql.New(mysql.Config{Conn: sqlDB, SkipInitializeWithVersion: !policy.Auto()}), &gorm.Config{
+		DisableAutomaticPing: true, Logger: logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		sqlDB.Close()
+		return nil, fmt.Errorf("初始化数据库句柄失败")
+	}
 	return gdb, nil
 }
 

@@ -1,17 +1,24 @@
 package gatewayapp
 
 import (
-	"github.com/cherry-game/cherry"
 	cconnector "github.com/cherry-game/cherry/net/connector"
 	"github.com/cherry-game/cherry/net/parser/pomelo"
 	cserializer "github.com/cherry-game/cherry/net/serializer"
 	"github.com/example/mmo-server/internal/gatewayapp/actor"
 	"github.com/example/mmo-server/internal/nodecfg"
+	"github.com/example/mmo-server/internal/persistence"
 )
 
 // Run 启动网关节点（WebSocket + Pomelo 协议）
-func Run(profileFilePath, nodeID string) {
-	app := cherry.Configure(profileFilePath, nodeID, true, cherry.Cluster)
+func Run(profileFilePath, nodeID, releaseFile string) {
+	app := nodecfg.Configure(profileFilePath, nodeID, true)
+	if err := persistence.ConfigureSchema(releaseFile); err != nil {
+		panic("gateway schema: " + err.Error())
+	}
+	// 在注册服务和接收请求前完成业务库与 Redis 检查。
+	if err := persistence.Init(); err != nil {
+		panic("gateway persistence: " + err.Error())
+	}
 	nodecfg.ApplyCallTimeout(app)
 	app.SetSerializer(cserializer.NewProtobuf())
 	app.AddActors(&actor.ActorOps{})

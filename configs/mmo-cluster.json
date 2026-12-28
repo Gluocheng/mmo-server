@@ -153,6 +153,7 @@
     "disk_warn_days": 0
   },
   "mysql": {
+    "schema_mode": "auto",
     "dsn": "root:123456@tcp(127.0.0.1:3306)/mmo?charset=utf8mb4&parseTime=True&loc=Local&interpolateParams=true",
     "config_dsn": "root:123456@tcp(127.0.0.1:3306)/mmo_cfg?charset=utf8mb4&parseTime=True&loc=Local",
     "max_open_conns": 40,

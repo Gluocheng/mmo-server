@@ -1,0 +1,13 @@
+{
+  "collation": "utf8mb4_0900_ai_ci",
+  "mysql": "8.0.46",
+  "role": "metadata",
+  "schema_sha256": "80167f6924607ed6e2edc1b9d1f454af91b40f7f7d3707c36569edf48d243795",
+  "sql_sha256": "7720343cfd4d7d8475b82785e270dae9b972a6c89e81c5702ebea1ba8ce8e041",
+  "tables": {
+    "mmo_config_imports": "CREATE TABLE `mmo_config_imports` (\n  `release_id` varchar(128) NOT NULL COMMENT '本次导入发布号',\n  `previous_release_id` varchar(128) NOT NULL COMMENT '前次导入号，首次为空',\n  `package_sha256` char(64) NOT NULL COMMENT '配表包摘要',\n  `before_version` bigint NOT NULL COMMENT '导入前内容版本，无版本行为零',\n  `after_version` bigint NOT NULL COMMENT '导入后内容版本',\n  `before_sha256` char(64) NOT NULL COMMENT '旧行集摘要',\n  `after_sha256` char(64) NOT NULL COMMENT '新行集摘要',\n  `imported_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) COMMENT '导入时间',\n  PRIMARY KEY (`release_id`),\n  UNIQUE KEY `after_version` (`after_version`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='配置内容导入事务回执'",
+    "mmo_schema_history": "CREATE TABLE `mmo_schema_history` (\n  `version` bigint NOT NULL COMMENT '结构版本',\n  `db_role` varchar(16) NOT NULL COMMENT '库角色',\n  `file_name` varchar(128) NOT NULL COMMENT '迁移文件',\n  `sql_sha256` char(64) NOT NULL COMMENT 'SQL 文件摘要',\n  `schema_sha256` char(64) NOT NULL COMMENT '规范化结构摘要',\n  `action` varchar(16) NOT NULL COMMENT '成功动作',\n  `release_id` varchar(128) NOT NULL COMMENT '发布号',\n  `applied_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) COMMENT '完成时间',\n  PRIMARY KEY (`version`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='已核验的结构迁移历史'",
+    "schema_migrations": "CREATE TABLE `schema_migrations` (\n  `version` bigint NOT NULL,\n  `dirty` tinyint(1) NOT NULL,\n  PRIMARY KEY (`version`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+  },
+  "version": 1
+}

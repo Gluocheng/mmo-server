@@ -1,0 +1,24 @@
+{
+  "env": "isolated-example",
+  "release_id": "example-001",
+  "player": {
+    "server_uuid": "00000000-0000-4000-8000-000000000001",
+    "database": "replace_player",
+    "version": 1,
+    "sql_sha256": "986affdb9efdd95b5c62cafacb00b06c7f1957af1c977b2e106218c8cae5395a",
+    "schema_sha256": "d7856c97b48cfd20498e656c7ca5b0b791fbef1563664d1555f2fbe79ceb2ec8"
+  },
+  "config": {
+    "server_uuid": "00000000-0000-4000-8000-000000000001",
+    "database": "replace_config",
+    "version": 1,
+    "sql_sha256": "fa0f909ea77afdf41dc0c40d33df35ada117067ad32d720e371f6a20465241c4",
+    "schema_sha256": "d609c77494fa693fd6b2793440e0055264a276c3c3c217a7b3cab0821c13dbca"
+  },
+  "content": {
+    "import": false,
+    "previous_release_id": "",
+    "before": {"version": 0, "tables": {}},
+    "after": {"version": 0, "tables": {}}
+  }
+}

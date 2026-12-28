@@ -157,34 +157,43 @@ go run ./cmd/gm      -http=:9080 -nats=nats://127.0.0.1:4222 -prefix=mmo -game=1
 
 ### 方式三：本地 Docker CI/CD（预发布模拟）
 
-需安装 [Docker Desktop](https://www.docker.com/products/docker-desktop/)（含 `docker compose`）。
+先阅读[数据库版本化迁移设计及操作边界](docs/plans/2026-12-25-db-migrations.md)。本地开发的 `mmo-dev` 显式使用 `mysql.schema_mode=auto`。受管库只用 `versioned`，四类数据库节点都要传入 `-release-file`，并独立注入与发布单、profile 一致的 `MMO_DEPLOY_ENV`。应用启动、换镜像、回退均不自动建表或导入。
+
+**准备制品**。使用 Docker Desktop 和 PowerShell，先在独立构建作业运行 `scripts/cicd.ps1 -Stage package -Tag candidate01`。给每个候选使用新标签。审核镜像 ID、两库目标与应用读写兼容性，按 `go run -mod=readonly ./cmd/db-release -h` 制作文件。准备仓库外的只读发布目录和跨发布保留的独立状态目录。所有作业必须使用同一状态目录。
+
+- 发布目录放 `release.json`、`artifact.json`、`player-check.json`、`config-check.json`。按[单库样例](migrations/examples/)分配独立凭据。部署变更另需 `player-write.json`、`config-write.json`，有导入才提供仅配置库的 `import.json`。备份完成后由操作员提供 `window.json`。不得把这些文件打进镜像。
+- `nodes/` 下分别提供 `master.json`、`gate-entry.json`、`login.json`、`gateway.json`、`game.json`、`gm.json`。按原节点拓扑配置，禁用 include。前两个不携带数据库和 Redis 凭证。login、gateway 只带业务库，game、gm 还需配置库只读身份。显式提供 Redis 和 NATS 地址，集群 NATS 认证用独立 user/password 字段。Compose 内部服务名为 `nats:4222`。网关入口和 GM 只映射回环地址，分别为 10100、19080。
+- **game 节点旧奖励权限**。MySQL 8.0.46 上，game 启动时对业务库 `player_reward_claims` 执行 `SELECT ... FOR UPDATE`。仅授 `SELECT` 会报 1142，需为 game 的专用账号在这一张表上授予 `SELECT` 和 `UPDATE`。这项追加授权仅限该节点和该表，禁止扩大到整个业务库或其他节点。[隔离验证](tests/dbmigrate/README.md)同时确认锁定读取期间未写入旧奖励表。
+- 由受信作业注入 `MMO_DEPLOY_ENV`、`GM_HTTP_TOKEN`。空管理员表首次启动时另行注入 `GM_BOOTSTRAP_USER`、`GM_BOOTSTRAP_PASSWORD`。维护窗口保持对外关闭。以下是操作顺序，停写与备份需要人工核实，禁止整段无人值守运行。
 
 ```powershell
-# 一条龙：test → build image → deploy → smoke（打 tag 并记录 .release/current）
-powershell -ExecutionPolicy Bypass -File scripts/cicd.ps1 -Stage release
-
-# 如果宿主机 19080 也被占用，可临时换 GM 端口
-powershell -ExecutionPolicy Bypass -File scripts/cicd.ps1 -Stage release -GMPort 19081
-
-# 仅单测
-powershell -ExecutionPolicy Bypass -File scripts/cicd.ps1 -Stage test
-
-# 仅打包镜像（自定义 tag）
-powershell -ExecutionPolicy Bypass -File scripts/cicd.ps1 -Stage package -Tag 20260625-1200
-
-# 回滚到上一版本
-powershell -ExecutionPolicy Bypass -File scripts/cicd.ps1 -Stage rollback
-
-# 停止并移除容器
-powershell -ExecutionPolicy Bypass -File scripts/cicd.ps1 -Stage down
+$job = @{Tag='candidate01'; BundleDir=$approvedBundle; StateDir=$persistentState}
+./scripts/cicd.ps1 -Stage preflight @job
+./scripts/cicd.ps1 -Stage begin @job
+# 人工关流量、排空并停止全部写入。专用栈停机可用 ./scripts/cicd.ps1 -Stage down @job
+# 确认停写后备份双库、记录日志位点，出具 window.json
+./scripts/cicd.ps1 -Stage deploy @job
+# 完成登录、双网关断连、背包、奖励和目录检查后再确认
+./scripts/cicd.ps1 -Stage finish -BusinessSmokePassed @job
 ```
 
-Compose 使用 [`configs/mmo-docker.json`](configs/mmo-docker.json)：NATS 由本栈启动；MySQL/Redis 使用你已有的 Docker/本机服务，容器内通过 `host.docker.internal:3306/6379` 访问，并自动执行 `import-config` 初始化配表。栈内启动 `login-1`、`login-2`、`gate-1`、`gate-2`，对外 `10100` 由 `gate-entry` 转发。
+存量初次接管仅对已验真库在各步明确指定 `-Baseline player|config|both`。中断后先保持停写，核对日志及实际库状态，沿用同单同证据重试 deploy。成功启动但冒烟失败时保持隔离，修复后复验。**仅回退应用**需另批新单，兼容镜像必须支持版本化且与当前双库和配表精确匹配，`content.import=false`。各步带 `-Mode rollback`，将 deploy 换成 rollback，无变更凭据。禁止旧版自动迁移镜像。只有 finish 通过才原子更新状态日志中的 Current / Previous 和对应 Tag、Image。停写、备份还原和放量由操作员执行。
 
-- 网关 WebSocket：`ws://127.0.0.1:10100`
-- GM 控制台（Docker）：浏览器打开 `http://127.0.0.1:19080/`（默认 `admin` / `admin123`）；可用 `-GMPort` 或环境变量 `GM_HTTP_PORT` 调整宿主机映射端口
-- GM HTTP API：`http://127.0.0.1:19080/gm/*`（健康检查 `/gm/health`）
-- 发布记录：`.release/current`、`.release/previous`
+**启动和冒烟边界**。预先在发布机准备已签核的应用镜像及 [Compose](docker-compose.yml) 固定摘要的 NATS 镜像。标签用于核对制品，启动只用获批镜像 ID，不拉取镜像。脚本清除继承的 Compose profile 和环境文件设置，只启动 NATS 和指定应用，禁止带起压测服务。独立冒烟用 `./scripts/cicd.ps1 -Stage smoke @job` 或 `./scripts/docker-smoke.ps1 @job`。与启动、finish 内的冒烟相同，只有本环境当前占用单处于 ready、所有副本镜像和发布标签、使用数据库的节点挂载单摘要、GM 实际回环映射均匹配时才向 GM 发送令牌。改用其他 GM 端口时，各步须传相同的 `-GMPort`。
+
+**启动或冒烟失败后的交接**。A 在双库升级完成后仍处于 Active 且 ready，需更换应用时，先保持关流量、排空其他写入者，用原单 `./scripts/cicd.ps1 -Stage down @job` 停止专用栈。另批兼容单 B，使用新发布号及独立制品签核。两库绑定与结构版本不变，B 的 `content.import=false`、`before=after=A.after`，`previous_release_id` 指实际末次导入单（A 做过导入则为 A）。不得带 `-Baseline`。由独立审批人按 `db-release -h` 在 B 目录提供 `handover.json`，绑定环境、A 的发布号和状态日志 `Runs[A].Fingerprint`、B 的发布号和原始发布单及镜像 SHA-256，确认停写并填写可追溯的恢复凭证编号。凭证真实性与恢复能力由审批人核验。
+
+```powershell
+$nextJob = @{Tag='compatible02'; BundleDir=$approvedBundleB; StateDir=$persistentState; Mode='rollback'}
+./scripts/cicd.ps1 -Stage preflight @nextJob
+./scripts/cicd.ps1 -Stage begin -Handover @nextJob
+# 保持停写，核实双库备份和恢复日志，为 B 出具独立 window.json
+./scripts/cicd.ps1 -Stage rollback @nextJob
+# 完成业务冒烟后再确认
+./scripts/cicd.ps1 -Stage finish -BusinessSmokePassed @nextJob
+```
+
+`begin -handover=<文件>` 在环境锁内复核双库、配表回执与背包后原子交接。A 保留为 `superseded`，不能重放。B 从 `stopped_pending` 开始，只读复核，直至 finish 才变更成功指针。交接不适用于半迁移、dirty、目标变化或缺失证据，失败时保持停写并按原单恢复流程处理，禁止删除状态目录解锁。
 
 Docker 构建会利用层缓存与 BuildKit cache mount：Go SDK 基础镜像只在首次或镜像更新时拉取；`go.mod` / `go.sum` 不变时 module 下载层会复用；普通业务代码修改通常只重新执行最后的编译层。
 

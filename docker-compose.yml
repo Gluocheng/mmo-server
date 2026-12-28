@@ -1,150 +1,102 @@
-# 本地预发布栈：NATS + 五服务
-# MySQL/Redis 使用本机或已有 Docker 容器暴露到宿主机的 3306/6379。
-# 用法见 README「本地 Docker CI/CD」与 scripts/cicd.ps1
-
+# 只启动应用。发布器由 scripts/cicd.ps1 独立运行，不随 Compose 启动或回退导入。
 name: mmo-server
+
+x-release-labels: &release-labels
+  io.mmo.environment: "${MMO_DEPLOY_ENV:?}"
+  io.mmo.release-id: "${MMO_RELEASE_ID:?}"
+  io.mmo.release-sha256: "${MMO_RELEASE_SHA256:?}"
+
+x-app: &app
+  image: "sha256:${MMO_IMAGE_SHA256:?missing approved image ID}"
+  labels: *release-labels
+  pull_policy: never
+  restart: "no"
+
+x-consumer: &consumer
+  <<: *app
+  environment:
+    MMO_DEPLOY_ENV: ${MMO_DEPLOY_ENV:?missing environment}
 
 services:
   nats:
-    image: nats:2.10-alpine
-    restart: unless-stopped
-
-  import-config:
-    image: mmo-server:${MMO_IMAGE_TAG:-local}
-    command:
-      - /app/import-config
-      - -profile=/app/configs/mmo-docker.json
-      - -data-dir=/app/gameconfig/gen/data
+    image: nats@sha256:b83efabe3e7def1e0a4a31ec6e078999bb17c80363f881df35edc70fcb6bb927
+    labels: *release-labels
+    pull_policy: never
     restart: "no"
 
   master:
-    image: mmo-server:${MMO_IMAGE_TAG:-local}
-    command:
-      - /app/master
-      - -path=/app/configs/mmo-docker.json
-      - -node=master-1
-    depends_on:
-      nats:
-        condition: service_started
-      import-config:
-        condition: service_completed_successfully
-    restart: unless-stopped
+    <<: *app
+    command: ["/app/master", "-path=profile.json", "-node=master-1"]
+    volumes:
+      - "${MMO_PROFILE_DIR:?}/master.json:/app/profile.json:ro"
+    depends_on: [nats]
 
   login:
-    image: mmo-server:${MMO_IMAGE_TAG:-local}
-    command:
-      - /app/login
-      - -path=/app/configs/mmo-docker.json
-      - -node=login-1
-    depends_on:
-      master:
-        condition: service_started
-    restart: unless-stopped
+    <<: *consumer
+    command: ["/app/login", "-path=profile.json", "-node=login-1", "-release-file=release.json"]
+    volumes:
+      - "${MMO_PROFILE_DIR:?}/login.json:/app/profile.json:ro"
+      - "${MMO_RELEASE_FILE:?}:/app/release.json:ro"
+    depends_on: [master]
 
   login2:
-    image: mmo-server:${MMO_IMAGE_TAG:-local}
-    command:
-      - /app/login
-      - -path=/app/configs/mmo-docker.json
-      - -node=login-2
-    depends_on:
-      master:
-        condition: service_started
-    restart: unless-stopped
+    <<: *consumer
+    command: ["/app/login", "-path=profile.json", "-node=login-2", "-release-file=release.json"]
+    volumes:
+      - "${MMO_PROFILE_DIR:?}/login.json:/app/profile.json:ro"
+      - "${MMO_RELEASE_FILE:?}:/app/release.json:ro"
+    depends_on: [master]
 
   game:
-    image: mmo-server:${MMO_IMAGE_TAG:-local}
-    command:
-      - /app/game
-      - -path=/app/configs/mmo-docker.json
-      - -node=10001
-    depends_on:
-      master:
-        condition: service_started
-      login:
-        condition: service_started
-      import-config:
-        condition: service_completed_successfully
-    restart: unless-stopped
+    <<: *consumer
+    command: ["/app/game", "-path=profile.json", "-node=10001", "-release-file=release.json"]
+    volumes:
+      - "${MMO_PROFILE_DIR:?}/game.json:/app/profile.json:ro"
+      - "${MMO_RELEASE_FILE:?}:/app/release.json:ro"
+    depends_on: [login, login2]
 
   gateway:
-    image: mmo-server:${MMO_IMAGE_TAG:-local}
-    command:
-      - /app/gateway
-      - -path=/app/configs/mmo-docker.json
-      - -node=gate-1
-    depends_on:
-      game:
-        condition: service_started
-      login:
-        condition: service_started
-      login2:
-        condition: service_started
-    restart: unless-stopped
+    <<: *consumer
+    command: ["/app/gateway", "-path=profile.json", "-node=gate-1", "-release-file=release.json"]
+    volumes:
+      - "${MMO_PROFILE_DIR:?}/gateway.json:/app/profile.json:ro"
+      - "${MMO_RELEASE_FILE:?}:/app/release.json:ro"
+    depends_on: [game]
 
   gateway2:
-    image: mmo-server:${MMO_IMAGE_TAG:-local}
-    command:
-      - /app/gateway
-      - -path=/app/configs/mmo-docker.json
-      - -node=gate-2
-    depends_on:
-      game:
-        condition: service_started
-      login:
-        condition: service_started
-      login2:
-        condition: service_started
-    restart: unless-stopped
+    <<: *consumer
+    command: ["/app/gateway", "-path=profile.json", "-node=gate-2", "-release-file=release.json"]
+    volumes:
+      - "${MMO_PROFILE_DIR:?}/gateway.json:/app/profile.json:ro"
+      - "${MMO_RELEASE_FILE:?}:/app/release.json:ro"
+    depends_on: [game]
 
   gate-entry:
-    image: mmo-server:${MMO_IMAGE_TAG:-local}
-    command:
-      - /app/gate-entry
-      - -path=/app/configs/mmo-docker.json
-    ports:
-      - "10100:10100"
+    <<: *app
+    command: ["/app/gate-entry", "-path=profile.json"]
+    volumes:
+      - "${MMO_PROFILE_DIR:?}/gate-entry.json:/app/profile.json:ro"
+    ports: ["127.0.0.1:10100:10100"]
     sysctls:
       net.core.somaxconn: "4096"
-    depends_on:
-      gateway:
-        condition: service_started
-      gateway2:
-        condition: service_started
-    restart: unless-stopped
+    depends_on: [gateway, gateway2]
+
+  gm:
+    <<: *consumer
+    command: ["/app/gm", "-path=profile.json", "-release-file=release.json", "-http=:9080", "-nats=nats://nats:4222", "-prefix=mmo", "-game=10001", "-login=login-1"]
+    environment:
+      MMO_DEPLOY_ENV: ${MMO_DEPLOY_ENV:?}
+      GM_HTTP_TOKEN: ${GM_HTTP_TOKEN:?}
+      GM_BOOTSTRAP_USER: ${GM_BOOTSTRAP_USER:-}
+      GM_BOOTSTRAP_PASSWORD: ${GM_BOOTSTRAP_PASSWORD:-}
+    volumes:
+      - "${MMO_PROFILE_DIR:?}/gm.json:/app/profile.json:ro"
+      - "${MMO_RELEASE_FILE:?}:/app/release.json:ro"
+    ports: ["127.0.0.1:${GM_HTTP_PORT:-19080}:9080"]
+    depends_on: [gateway, gateway2, gate-entry]
 
   loadtest:
-    image: mmo-server:${MMO_IMAGE_TAG:-local}
+    <<: *app
     profiles: ["load"]
-    command:
-      - /app/lt-scale
-      - -addr=gate-entry:10100
-    depends_on:
-      gate-entry:
-        condition: service_started
-    restart: "no"
-
-  # Web 控制台：http://127.0.0.1:${GM_HTTP_PORT:-19080}/  默认 admin / admin123
-  gm:
-    image: mmo-server:${MMO_IMAGE_TAG:-local}
-    command:
-      - /app/gm
-      - -http=:9080
-      - -nats=nats://nats:4222
-      - -prefix=mmo
-      - -game=10001
-      - -login=login-1
-      - -path=/app/configs/mmo-docker.json
-      - -token=dev-gm-token
-    environment:
-      GM_BOOTSTRAP_USER: admin
-      GM_BOOTSTRAP_PASSWORD: admin123
-      GM_HTTP_TOKEN: dev-gm-token
-    ports:
-      - "${GM_HTTP_PORT:-19080}:9080"
-    depends_on:
-      game:
-        condition: service_started
-      nats:
-        condition: service_started
-    restart: unless-stopped
+    command: ["/app/lt-scale", "-addr=gate-entry:10100"]
+    depends_on: [gate-entry]

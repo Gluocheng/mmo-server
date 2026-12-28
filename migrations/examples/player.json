@@ -1,0 +1,1 @@
+{"env":"isolated-example","mysql":{"schema_mode":"versioned","dsn":"user:replace@tcp(example.invalid:3306)/replace_player?charset=utf8mb4&parseTime=true"}}

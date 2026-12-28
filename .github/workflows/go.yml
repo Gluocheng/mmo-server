@@ -4,35 +4,120 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+env:
+  GOWORK: "off"
+  GOTOOLCHAIN: local
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Test
-        run: go test ./...
-
-      - name: Build binaries
+      - name: 下载并验证依赖
         run: |
-          mkdir -p bin
-          go build -o bin/gateway ./cmd/gateway
-          go build -o bin/login ./cmd/login
-          go build -o bin/game ./cmd/game
-          go build -o bin/master ./cmd/master
-          go build -o bin/gm ./cmd/gm
-          go build -o bin/import-config ./gameconfig/cmd/import
+          go mod download
+          go mod verify
+          git diff --exit-code -- go.mod go.sum
 
-  docker:
-    runs-on: ubuntu-latest
+      - name: 核对迁移历史、清单和实际二进制
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          # PR 对照合入目标，已有分支推送对照推送前版本。新分支取默认分支公共祖先。
+          if [[ "$BASE" == 0000000000000000000000000000000000000000 ]]; then
+            if [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]; then
+              BASE=$(git rev-list --max-parents=0 HEAD)
+            else
+              BASE=$(git merge-base "refs/remotes/origin/$DEFAULT_BRANCH" HEAD)
+            fi
+          fi
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          git rev-parse --verify "$BASE^{commit}"
+          git diff --exit-code --name-status --no-renames --diff-filter=MDT "$BASE" HEAD -- \
+            migrations/player migrations/config migrations/manifest migrations/metadata migrations/.gitattributes
+          go build -mod=readonly -o "$RUNNER_TEMP/db-migrate" ./cmd/db-migrate
+          go run -mod=readonly ./scripts/ci/migrations "$RUNNER_TEMP/db-migrate"
+
+      - name: 单元测试和全量构建
+        run: |
+          # 限制继承的环境，防止触发邮箱故障注入或外部服务入口。
+          env -i PATH="$PATH" HOME="$HOME" GOWORK=off GOENV=off GOTOOLCHAIN=local GOPROXY=off \
+            go test -mod=readonly -count=1 ./...
+          go build -mod=readonly ./...
+
+  mysql:
     needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [accept, runtime, release]
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
 
-      - name: Docker build
-        run: docker build -t mmo-server:ci .
+      - name: 准备隔离验收依赖
+        run: |
+          go mod download
+          go mod verify
+          # 与 tests/dbmigrate 的 --pull=never 一致。Redis 由验收进程临时创建。
+          docker --host=unix:///var/run/docker.sock pull mysql@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
+          docker --host=unix:///var/run/docker.sock pull nats@sha256:b83efabe3e7def1e0a4a31ec6e078999bb17c80363f881df35edc70fcb6bb927
+
+      - name: 运行隔离验收
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          env -i PATH="$PATH" HOME="$HOME" GOWORK=off GOENV=off GOTOOLCHAIN=local GOPROXY=off \
+            go run -mod=readonly ./tests/dbmigrate "$SUITE"
+
+  docker:
+    needs: [test, mysql]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # 保持原有 docker 检查名。任何必需任务失败或被跳过时显式报错，禁止构建放行。
+      - name: 检查前置任务
+        run: |
+          [[ "${{ needs.test.result }}" == success && "${{ needs.mysql.result }}" == success ]]
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 构建并离线核对镜像
+        run: |
+          docker build -t mmo-server:ci .
+          docker run --rm --network=none --read-only --tmpfs /tmp:rw,nosuid,nodev mmo-server:ci sh -ec '
+            for name in master login game gateway gm gate-entry lt-scale db-migrate import-config db-release; do
+              test -x "/app/$name"
+            done
+            test ! -e /app/configs/mmo-docker.json
+            test ! -e /app/.release
+            /app/import-config -snapshot-version=1 -data-dir=/app/gameconfig/gen/data
+          '

@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	clog "github.com/cherry-game/cherry/logger"
-	cprofile "github.com/cherry-game/cherry/profile"
+	"github.com/example/mmo-server/internal/nodecfg"
 	"github.com/example/mmo-server/internal/persistence"
 	"github.com/nats-io/nats.go"
 )
@@ -19,6 +19,7 @@ const (
 
 // App GM 独立进程：HTTP 管理接口，通过 NATS 与 game 节点通信。
 type App struct {
+	releaseFile   string
 	natsConn      *nats.Conn
 	httpAddr      string
 	natsAddr      string
@@ -53,6 +54,9 @@ func (a *App) SetProfile(path, bootstrapUser, bootstrapPass string) {
 	a.bootstrapPass = bootstrapPass
 }
 
+// SetReleaseFile 指定版本化模式独立挂载的发布单。
+func (a *App) SetReleaseFile(path string) { a.releaseFile = path }
+
 // SetLoginNode 设置热更新游戏时间时通知的 login 节点 ID。
 func (a *App) SetLoginNode(id string) {
 	id = strings.TrimSpace(id)
@@ -66,24 +70,43 @@ func (a *App) Run() error {
 	if a.profilePath == "" {
 		a.profilePath = "configs/mmo-cluster.json"
 	}
-	if _, err := cprofile.Init(a.profilePath, gmNodeID); err != nil {
+	if _, err := nodecfg.LoadProfile(a.profilePath, gmNodeID); err != nil {
 		return fmt.Errorf("gm profile: %w", err)
+	}
+	if err := persistence.ConfigureSchema(a.releaseFile); err != nil {
+		return fmt.Errorf("gm schema: %w", err)
 	}
 	persistence.UseGamePool()
 	if err := persistence.Init(); err != nil {
 		return fmt.Errorf("gm persistence: %w", err)
 	}
+	// 配置目录同样依赖数据库，必须在写入种子管理员和监听端口之前完成双库检查。
+	if _, err := persistence.ConfigDB(); err != nil {
+		return fmt.Errorf("gm config: %w", err)
+	}
+	if err := persistence.CheckCatalogAccess(); err != nil {
+		return err
+	}
+	if a.natsAddr == "" {
+		if a.releaseFile != "" {
+			return fmt.Errorf("gm nats 地址缺失")
+		}
+		a.natsAddr = "nats://127.0.0.1:4222"
+	}
+	if !nodecfg.ValidNATS(a.natsAddr) {
+		return fmt.Errorf("gm nats 地址无效")
+	}
 	if err := persistence.EnsureGMBootstrap(a.bootstrapUser, a.bootstrapPass); err != nil {
-		return fmt.Errorf("gm bootstrap: %w", err)
+		return fmt.Errorf("gm bootstrap 失败")
 	}
 
-	nc, err := nats.Connect(a.natsAddr)
+	nc, err := connectNATS(a.natsAddr)
 	if err != nil {
-		return fmt.Errorf("gm nats connect: %w", err)
+		return err
 	}
 	a.natsConn = nc
 	defer nc.Close()
-	clog.Infof("gm: nats connected to %s", nc.ConnectedUrl())
+	clog.Info("gm: nats connected")
 
 	a.remoteSubject = fmt.Sprintf("cherry-%s.remote.game.%s", a.natsPrefix, a.gameNodeID)
 	a.sourcePath = fmt.Sprintf("%s.gm.config", gmNodeID)
@@ -92,6 +115,18 @@ func (a *App) Run() error {
 	mux := http.NewServeMux()
 	a.registerRoutes(mux)
 
-	clog.Infof("gm: http listening on %s", a.httpAddr)
-	return http.ListenAndServe(a.httpAddr, mux)
+	clog.Info("gm: http starting")
+	if err := http.ListenAndServe(a.httpAddr, mux); err != nil {
+		return fmt.Errorf("gm HTTP 服务退出")
+	}
+	return nil
+}
+
+// connectNATS 禁止将 URL 中的认证信息或原始连接错误写入日志。
+func connectNATS(address string) (*nats.Conn, error) {
+	nc, err := nats.Connect(address, nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) { clog.Warn("gm: NATS 异步错误") }))
+	if err != nil {
+		return nil, fmt.Errorf("gm nats connect 失败")
+	}
+	return nc, nil
 }

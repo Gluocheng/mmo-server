@@ -30,6 +30,8 @@ func UseMemoryDBForTest(t *testing.T) *gorm.DB {
 
 	resetPlayerIDBatch()
 
+	oldMemory := memoryTest
+	memoryTest = true
 	oldDB := db
 	oldRDB := rdb
 	oldInitErr := initErr
@@ -49,6 +51,7 @@ func UseMemoryDBForTest(t *testing.T) *gorm.DB {
 	gmSessMu.Unlock()
 
 	t.Cleanup(func() {
+		memoryTest = oldMemory
 		db = oldDB
 		cfgDB = oldCfgDB
 		rdb = oldRDB

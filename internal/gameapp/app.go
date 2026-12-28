@@ -3,7 +3,6 @@ package gameapp
 import (
 	"context"
 
-	"github.com/cherry-game/cherry"
 	cherrySnowflake "github.com/cherry-game/cherry/extend/snowflake"
 	cstring "github.com/cherry-game/cherry/extend/string"
 	cherryUtils "github.com/cherry-game/cherry/extend/utils"
@@ -24,20 +23,23 @@ import (
 )
 
 // Run 启动游戏节点
-func Run(profileFilePath, nodeID string) {
+func Run(profileFilePath, nodeID, releaseFile string) {
 	if !cherryUtils.IsNumeric(nodeID) {
 		panic("game node id must be numeric, e.g. 10001")
 	}
 	serverID, _ := cstring.ToInt64(nodeID)
 	cherrySnowflake.SetDefaultNode(serverID)
 
-	app := cherry.Configure(profileFilePath, nodeID, false, cherry.Cluster)
+	app := nodecfg.Configure(profileFilePath, nodeID, false)
+	if err := persistence.ConfigureSchema(releaseFile); err != nil {
+		panic("game schema: " + err.Error())
+	}
 	nodecfg.ApplyCallTimeout(app)
 	app.SetSerializer(cserializer.NewProtobuf())
 	mustLoadGameConfig()
 	// 开放路由前完成旧待领记录迁移，校验失败时阻止新旧入口并行发奖。
 	if err := persistence.MigrateRewardMails(context.Background()); err != nil {
-		panic("迁移待领奖励失败: " + err.Error())
+		panic("迁移待领奖励失败")
 	}
 	app.AddActors(&mail.ActorMails{})
 	app.AddActors(&player.ActorPlayers{})
@@ -62,5 +64,7 @@ func mustLoadGameConfig() {
 	if err != nil {
 		panic("gameconfig: get config db: " + err.Error())
 	}
-	gcruntime.MustLoad(context.Background(), db)
+	if err := gcruntime.Load(context.Background(), db); err != nil {
+		panic("gameconfig: 加载配表失败")
+	}
 }

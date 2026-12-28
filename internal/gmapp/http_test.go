@@ -2,6 +2,7 @@ package gmapp
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/example/mmo-server/gameconfig/pkg/schema"
 	"github.com/example/mmo-server/internal/code"
 	"github.com/example/mmo-server/internal/persistence"
+	"gorm.io/gorm"
 )
 
 func testMux(token string) http.Handler {
@@ -355,6 +357,34 @@ func TestLoginSessionAndAdminGate(t *testing.T) {
 	mux.ServeHTTP(logsRec, logs)
 	if logsRec.Code != http.StatusOK {
 		t.Fatalf("logs status=%d body=%s", logsRec.Code, logsRec.Body.String())
+	}
+}
+
+// TestCatalogFailureRedaction 在两条真实查询路径注入带敏感标记的错误，响应只保留固定分类。
+func TestCatalogFailureRedaction(t *testing.T) {
+	const marker = "catalog_FAKE_DRIVER_SECRET"
+	for table, message := range map[string]string{"cfg_bag_type": "list bag types failed", "cfg_item": "list items failed"} {
+		t.Run(table, func(t *testing.T) {
+			db := persistence.UseMemoryDBForTest(t)
+			injected := false
+			err := db.Callback().Query().Before("gorm:query").Register("test:catalog_failure", func(tx *gorm.DB) {
+				if tx.Statement.Table == table {
+					injected = true
+					tx.AddError(errors.New(marker))
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodGet, "/gm/config/catalog", nil)
+			req.Header.Set("X-GM-Token", "test")
+			rec := httptest.NewRecorder()
+			testMux("test").ServeHTTP(rec, req)
+			var rsp errorRsp
+			if !injected || rec.Code != http.StatusServiceUnavailable || json.Unmarshal(rec.Body.Bytes(), &rsp) != nil || rsp.Code != -1 || rsp.Message != message || strings.Contains(rec.Body.String(), marker) {
+				t.Fatalf("目录错误响应异常，注入=%v，状态=%d，业务码=%d", injected, rec.Code, rsp.Code)
+			}
+		})
 	}
 }
 

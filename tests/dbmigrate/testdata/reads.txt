@@ -1,0 +1,93 @@
+SELECT @@global.partial_revokes,DATABASE(),scope_name,privilege_type FROM (
+ SELECT grantee,NULL AS scope_name,privilege_type FROM information_schema.user_privileges
+ WHERE @@global.partial_revokes=0
+ UNION ALL
+ SELECT grantee,table_schema,privilege_type FROM information_schema.schema_privileges
+ WHERE BINARY table_schema=BINARY DATABASE()
+ OR (@@global.partial_revokes=0 AND BINARY DATABASE() LIKE BINARY table_schema ESCAPE 0x5C)
+ ) AS p WHERE BINARY grantee=BINARY CONCAT(CHAR(39),REPLACE(CURRENT_USER(),'@',CONCAT(CHAR(39),'@',CHAR(39))),CHAR(39))
+
+SELECT @@collation_database,@@default_storage_engine
+
+SELECT table_type,table_name FROM information_schema.tables WHERE table_schema=DATABASE()
+ UNION ALL SELECT 'trigger',trigger_name FROM information_schema.triggers WHERE trigger_schema=DATABASE()
+ UNION ALL SELECT 'event',event_name FROM information_schema.events WHERE event_schema=DATABASE()
+ UNION ALL SELECT 'routine',routine_name FROM information_schema.routines WHERE routine_schema=DATABASE()
+
+SELECT COUNT(*),COALESCE(MAX(version),0),COALESCE(MAX(dirty),0) FROM schema_migrations
+
+SELECT version,db_role,file_name,sql_sha256,schema_sha256,action,release_id FROM mmo_schema_history ORDER BY version
+
+SELECT @@server_uuid,DATABASE(),@@version,@@global.read_only,@@global.super_read_only,@@session.autocommit
+
+SELECT COUNT(*),COALESCE(MAX(id),0),COALESCE(MAX(version),0) FROM cfg_version
+
+SELECT release_id,previous_release_id,package_sha256,before_version,after_version,
+ before_sha256,after_sha256 FROM mmo_config_imports ORDER BY after_version DESC LIMIT 1
+
+SELECT COUNT(*) FROM cfg_item i LEFT JOIN cfg_bag_type b ON b.id=i.bag_type
+ WHERE b.id IS NULL OR b.slot_count<=0 OR i.bag_type<=0 OR i.max_stack<=0
+
+SELECT COUNT(*) FROM cfg_equip_attr a LEFT JOIN cfg_stat s ON BINARY s.name=BINARY a.stat
+ LEFT JOIN cfg_item i ON i.id=a.item_id WHERE s.id IS NULL OR i.id IS NULL OR s.settle<>1 OR
+ NOT ((BINARY a.mode='flat' AND s.allow_flat=1) OR (BINARY a.mode='percent' AND s.allow_percent=1))
+
+SELECT COUNT(*),COALESCE(MAX(next_value),0),
+ (SELECT COALESCE(MAX(player_id),0) FROM players) FROM id_sequences WHERE BINARY name='player_id'
+
+SELECT COUNT(*) FROM players WHERE
+  (deleted_at IS NULL AND (active_name IS NULL OR BINARY active_name<>BINARY name)) OR
+  (deleted_at IS NOT NULL AND active_name IS NOT NULL)
+
+SELECT COUNT(*) FROM mail_delivery_jobs WHERE status='paused' AND pause_version<1
+
+SELECT COUNT(*) FROM inventory_items WHERE bag_type<1 OR slot<0
+
+SELECT COUNT(*) FROM player_mails p
+ LEFT JOIN player_reward_claims r ON p.legacy_claim_id=r.id
+ WHERE p.legacy_claim_id IS NOT NULL AND r.id IS NULL
+
+SELECT COUNT(*) FROM mails m LEFT JOIN player_mails p ON p.mail_id=m.id
+ WHERE m.source='legacy_reward' AND p.legacy_claim_id IS NULL
+
+SELECT COUNT(*) FROM mail_claim_logs l JOIN mails m ON m.id=l.mail_id
+ LEFT JOIN player_mails p ON p.id=l.player_mail_id AND p.mail_id=m.id
+ WHERE m.source='legacy_reward' AND (p.id IS NULL OR p.claimed_at IS NULL OR NOT(l.player_id<=>p.player_id))
+
+SELECT COUNT(*) FROM player_reward_claims r
+ LEFT JOIN player_mails p ON p.legacy_claim_id=r.id
+ LEFT JOIN mails m ON m.id=p.mail_id
+ LEFT JOIN mail_attachments a ON a.mail_id=m.id
+ LEFT JOIN mail_claim_logs l ON l.player_mail_id=p.id
+ WHERE r.id<1 OR r.id>=4503599627370496 OR r.player_id<1 OR r.item_id<1 OR r.count<1
+ OR p.id IS NULL OR p.player_id<>r.player_id OR p.id<1 OR p.id>=4503599627370496
+ OR NOT(p.has_attachments<=>1) OR m.id IS NULL OR BINARY m.mail_type<>'reward'
+ OR BINARY m.source<>'legacy_reward' OR BINARY m.business_id<>BINARY CAST(r.id AS CHAR)
+ OR m.expire_at IS NOT NULL OR NOT(m.monster_id<=>r.monster_id) OR NOT(BINARY m.reason<=>BINARY r.reason)
+ OR (SELECT COUNT(*) FROM mail_attachments x WHERE x.mail_id=m.id)<>1
+ OR NOT(a.item_id<=>r.item_id) OR NOT(a.count<=>r.count)
+ OR (p.claimed_at IS NULL AND (p.deleted_at IS NOT NULL OR p.expire_at IS NOT NULL OR l.id IS NOT NULL))
+ OR (p.claimed_at IS NOT NULL AND (l.id IS NULL OR NOT(l.player_id<=>p.player_id)
+ OR NOT(l.mail_id<=>p.mail_id) OR l.items IS NULL OR p.expire_at<=p.claimed_at))
+
+SELECT l.items,a.id,a.mail_id,a.item_id,a.count FROM player_mails p
+ JOIN mail_claim_logs l ON l.player_mail_id=p.id JOIN mail_attachments a ON a.mail_id=p.mail_id
+ WHERE p.legacy_claim_id IS NOT NULL AND p.claimed_at IS NOT NULL
+
+SELECT COUNT(*) FROM audit_example
+
+SELECT table_name FROM information_schema.tables WHERE BINARY table_schema=BINARY DATABASE() AND table_type='BASE TABLE'
+
+SELECT 1 FROM `schema_migrations` LIMIT 0
+
+SELECT @@session.autocommit
+
+SELECT * FROM cfg_bag_type LIMIT 0
+
+SELECT * FROM cfg_item LIMIT 0
+
+SELECT i.id,i.bag_type,b.slot_count,i.max_stack FROM cfg_item i JOIN cfg_bag_type b ON b.id=i.bag_type
+
+SELECT i.player_id,COALESCE(a.uid,0),i.item_id,i.bag_type,i.slot,i.count
+ FROM inventory_items i LEFT JOIN players p ON p.player_id=i.player_id LEFT JOIN accounts a ON a.uid=p.uid
+ ORDER BY i.player_id,i.item_id,i.id

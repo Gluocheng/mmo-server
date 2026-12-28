@@ -1,0 +1,1 @@
+{"env":"isolated-example","mysql":{"schema_mode":"versioned","config_dsn":"user:replace@tcp(example.invalid:3306)/replace_config?charset=utf8mb4&parseTime=true"}}

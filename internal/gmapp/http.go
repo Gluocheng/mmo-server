@@ -167,12 +167,12 @@ func (a *App) handleConfigCatalog(w http.ResponseWriter, r *http.Request) {
 	}
 	bags, err := persistence.ListCfgBagTypes()
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, errorRsp{Code: -1, Message: "list bag types: " + err.Error()})
+		writeJSON(w, http.StatusServiceUnavailable, errorRsp{Code: -1, Message: "list bag types failed"})
 		return
 	}
 	items, err := persistence.ListCfgItems()
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, errorRsp{Code: -1, Message: "list items: " + err.Error()})
+		writeJSON(w, http.StatusServiceUnavailable, errorRsp{Code: -1, Message: "list items failed"})
 		return
 	}
 	out := catalogRsp{Code: 0, Message: "ok", BagTypes: make([]catalogBagType, 0, len(bags)), Items: make([]catalogItem, 0, len(items))}
