@@ -8,13 +8,12 @@ import (
 
 	"github.com/example/mmo-server/internal/code"
 	"github.com/example/mmo-server/internal/dbmigrate"
+	"github.com/example/mmo-server/internal/gmauth"
 	"github.com/example/mmo-server/internal/gmmail"
 	"github.com/example/mmo-server/internal/persistence/model"
 	pb "github.com/example/mmo-server/internal/protocolpb/gen"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 var errMailAccess = errors.New("邮件操作无权限")
@@ -33,8 +32,9 @@ func transactionTarget(ctx context.Context) (dbmigrate.PlayerTarget, error) {
 	return policy.PlayerTargetOn(ctx, tx.Statement.ConnPool)
 }
 
-// verifyMailAccess 在两端都按真实账号核对会话快照。写事务持有共享锁，防止核验后账号被禁用。
-func verifyMailAccess(ctx context.Context, op string, a gmmail.Access, lock bool) (dbmigrate.PlayerTarget, error) {
+// verifyMailAccess 在两端都按真实账号核对会话快照，并按角色权限点实时判定本次邮件操作。
+// 写事务持有共享锁，防止核验后账号被禁用或改角色；旧令牌只保留 job 计数查询规则。
+func verifyMailAccess(ctx context.Context, op string, a gmmail.Access) (dbmigrate.PlayerTarget, error) {
 	target, err := transactionTarget(ctx)
 	if err != nil {
 		return target, err
@@ -42,29 +42,31 @@ func verifyMailAccess(ctx context.Context, op string, a gmmail.Access, lock bool
 	if a.TargetID != "" && a.TargetID != target.ID {
 		return target, errMailTarget
 	}
-	if a.Token && op == "job" && a.UserID == 0 && a.Username == "" && a.Role == "" {
+	// 仅机器查询单任务进度允许无账号身份，不读取任何角色权限。
+	if a.Token && op == "job" && gmauth.HasTokenPermission(gmauth.MailOpPermission(op)) && a.UserID == 0 && a.Username == "" && a.Role == "" {
 		return target, nil
 	}
-	if a.Token || a.UserID <= 0 || a.Username == "" || a.Role != GMRoleAdmin && (a.Role != GMRoleOperator || op == "send-all" || op == "resume") {
+
+	if a.Token {
 		return target, errMailAccess
 	}
-	var u model.GMUser
-	q := DBFromContext(ctx).Select("id", "username", "role", "disabled")
-	if lock {
-		q = q.Clauses(clause.Locking{Strength: "SHARE"})
+	tx := DBFromContext(ctx)
+	err = verifyGMAccountPermission(tx, a.UserID, a.Username, a.Role, gmauth.MailOpPermission(op))
+	// 具名按 playerId 核对收件角色同时涉及玩家资料和邮件。两项权限必须在同一事务当前读均成立。
+	if err == nil && op == "player" {
+		err = verifyGMAccountPermission(tx, a.UserID, a.Username, a.Role, gmauth.PermPlayerRead)
 	}
-	err = q.First(&u, a.UserID).Error
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return target, err
-	}
-	if err != nil || u.Disabled || u.Username != a.Username || u.Role != a.Role {
+	if IsGMOpsAccessDenied(err) {
 		return target, errMailAccess
 	}
-	return target, nil
+	return target, err
 }
 
 // mailAccessCode 只有确定拒绝才报告权限或目标冲突，断连与事务不确定统一待核对。
 func mailAccessCode(err error) int32 {
+	if IsGMOpsUnverified(err) {
+		return code.GmSessionUnavailable
+	}
 	if errors.Is(err, errMailAccess) {
 		return code.GmForbidden
 	}
@@ -81,11 +83,11 @@ func mailAccessCode(err error) int32 {
 func CheckMailAccess(ctx context.Context, op string, a gmmail.Access) (dbmigrate.PlayerTarget, int32) {
 	var target dbmigrate.PlayerTarget
 	if db == nil {
-		return target, code.MailFailed
+		return target, code.GmSessionUnavailable
 	}
 	err := WithinTx(ctx, func(tc context.Context) error {
 		var e error
-		target, e = verifyMailAccess(tc, op, a, false)
+		target, e = verifyMailAccess(tc, op, a)
 		return e
 	})
 	return target, mailAccessCode(err)
@@ -99,7 +101,7 @@ func mailOperationTx(ctx context.Context, op string, a *gmmail.Access, fn func(c
 			if a.TargetID == "" {
 				return errMailTarget
 			}
-			if _, err := verifyMailAccess(tc, op, *a, gmmail.Write(op)); err != nil {
+			if _, err := verifyMailAccess(tc, op, *a); err != nil {
 				return err
 			}
 		}
@@ -107,6 +109,9 @@ func mailOperationTx(ctx context.Context, op string, a *gmmail.Access, fn func(c
 		return fn(tc)
 	})
 	// 尚未进入业务逻辑的失败不能走丢回执补查，也不能借下一条连接绕过拒绝。
+	if !verified && IsGMOpsUnverified(err) {
+		return err
+	}
 	if !verified && !errors.Is(err, errMailAccess) && !errors.Is(err, errMailTarget) {
 		return errMailUnverified
 	}
@@ -176,7 +181,7 @@ func ManageMail(ctx context.Context, op string, a gmmail.Access, m proto.Message
 // RecordMailRejection 只记录明确拒绝，不落正文、任意请求头、凭据或驱动错误。
 // 尚未完成身份验证的请求也不能触发延迟连接或向漂移的库写入。
 func RecordMailRejection(a gmmail.Access, op, requestID string, playerID, jobID int64, result int32) {
-	if db == nil || !gmmail.Write(op) || result == code.OK || result == code.MailFailed {
+	if db == nil || !gmmail.Write(op) || result == code.OK || result == code.MailFailed || result == code.GmSessionUnavailable {
 		return
 	}
 	_ = WithinTx(context.Background(), func(tc context.Context) error {
@@ -190,11 +195,18 @@ func RecordMailRejection(a gmmail.Access, op, requestID string, playerID, jobID 
 		if !gmmail.ValidID(requestID, target.ID) {
 			requestID = ""
 		}
-		operator := a.Username
-		if operator == "" {
-			operator = "anonymous"
+		// HTTP 与 game 拒绝共用此入口，只使用本事务能按编号核实的账号名。
+		operator := "anonymous"
+		var actor model.GMUser
+		if !a.Token && a.UserID > 0 {
+			if err := DBFromContext(tc).Select("id", "username").Where("id = ?", a.UserID).Limit(1).Find(&actor).Error; err != nil {
+				return err
+			}
+			if actor.ID > 0 {
+				operator = actor.Username
+			}
 		}
 		return DBFromContext(tc).Create(&model.GMOpLog{Operator: operator, Action: "mail." + op + ".reject", TargetPlayerID: playerID, ResultCode: result,
-			Detail: fmt.Sprintf("userId=%d targetId=%s requestId=%s jobId=%d", a.UserID, target.ID, requestID, jobID)}).Error
+			Detail: fmt.Sprintf("userId=%d targetId=%s requestId=%s jobId=%d", actor.ID, target.ID, requestID, jobID)}).Error
 	})
 }

@@ -12,7 +12,7 @@ func TestRevokeAllTokensForUID(t *testing.T) {
 	UseMemoryDBForTest(t)
 	UseRedisForTest(t)
 	ctx := context.Background()
-	access, _, refresh, _, err := issueTokenPairWithUID(ctx, 88, "dev-1")
+	access, _, refresh, _, err := issueTokenPairAtVersion(ctx, 88, "dev-1", 0)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}

@@ -71,6 +71,18 @@ const (
 	MailPending         int32 = 40074 // 附件待领取，禁止删除
 	MailConflict        int32 = 40075 // 同一业务号对应不同请求
 	MailFailed          int32 = 40076 // 邮件操作失败
+
+	GmPreviewExpired           int32 = 40080 // GM 预览不存在、已过期或已使用
+	GmPreviewMismatch          int32 = 40081 // GM 预览后目标或快照已变化
+	GmOperationConflict        int32 = 40082 // GM 操作号同号异参或状态冲突
+	GmOperationPending         int32 = 40083 // GM 操作结果待核对，禁止换号重发
+	GmOperationInProgress      int32 = 40084 // GM 同一操作正在处理中
+	GmGiftCodeInvalid          int32 = 40085 // 礼包码无效或格式错误
+	GmGiftCodeUsed             int32 = 40086 // 礼包码已被该账号兑换
+	GmGiftCodeExhausted        int32 = 40087 // 礼包码过期、停用或库存耗尽
+	GmSwitchVersionConflict    int32 = 40088 // 活动开关版本冲突
+	GmTokenRevokePending       int32 = 40089 // 密码已更新，会话吊销待重试
+	GmSessionUnavailable       int32 = 40090 // GM 会话/账号存储暂时故障
 )
 
 func IsFail(c int32) bool {

@@ -95,34 +95,47 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/gm/health", a.handleHealth)
 	mux.HandleFunc("/gm/auth/login", a.handleLogin)
 	mux.HandleFunc("/gm/auth/logout", a.handleLogout)
-	mux.HandleFunc("/gm/auth/me", a.requireAuth(a.handleMe))
-	mux.HandleFunc("/gm/users", a.requireAdmin(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			a.handleUsersList(w, r)
-			return
-		}
-		a.handleUsersCreate(w, r)
-	}))
-	mux.HandleFunc("/gm/users/disable", a.requireAdmin(a.handleUsersDisable))
-	mux.HandleFunc("/gm/users/password", a.requireAdmin(a.handleUsersPassword))
-	mux.HandleFunc("/gm/ops/logs", a.requireAuth(a.handleOpsLogs))
-	mux.HandleFunc("/gm/config/reload", a.requireAuth(a.handleConfigReload))
-	mux.HandleFunc("/gm/config/catalog", a.requireAuth(a.handleConfigCatalog))
-	mux.HandleFunc("/gm/account", a.requireAuth(a.handleAccount))
-	mux.HandleFunc("/gm/player", a.requireAuth(a.handlePlayer))
-	mux.HandleFunc("/gm/bag", a.requireAuth(a.handleBagQuery))
-	mux.HandleFunc("/gm/bag/grant", a.requireAuth(a.handleBagGrant))
-	mux.HandleFunc("/gm/bag/deduct", a.requireAuth(a.handleBagDeduct))
-	mux.HandleFunc("/gm/player/kick", a.requireAuth(a.handleKick))
-	mux.HandleFunc("/gm/account/ban", a.requireAuth(a.handleAccountBan))
-	mux.HandleFunc("/gm/account/unban", a.requireAuth(a.handleAccountUnban))
-	mux.HandleFunc("/gm/account/mute", a.requireAuth(a.handleAccountMute))
-	mux.HandleFunc("/gm/account/unmute", a.requireAuth(a.handleAccountUnmute))
-	mux.HandleFunc("/gm/world/online", a.requireAuth(a.handleWorldOnline))
-	mux.HandleFunc("/gm/notice", a.requireAuth(a.handleNotice))
+	mux.HandleFunc("/gm/auth/me", a.requirePermission(PermAuthMe, a.handleMe))
+	a.registerAdminRoutes(mux)
+	mux.HandleFunc("/gm/ops/logs", a.requirePermission(PermAuditRead, a.handleOpsLogs))
+	mux.HandleFunc("/gm/ops/context", a.requireNamedOps(a.handleOpsContext))
+	mux.HandleFunc("/gm/config/reload", a.requirePermission(PermConfigReload, a.handleConfigReload))
+	mux.HandleFunc("/gm/config/catalog", a.requirePermission(PermConfigRead, a.handleConfigCatalog))
+	mux.HandleFunc("/gm/account", a.requirePermission(PermAccountRead, a.handleAccount))
+	mux.HandleFunc("/gm/player", a.requirePermission(PermPlayerRead, a.handlePlayer))
+	mux.HandleFunc("/gm/player/rename", a.playerOpsHandler(playerRenameOp, a.callRemote))
+	mux.HandleFunc("/gm/player/restore", a.playerOpsHandler(playerRestoreOp, a.callRemote))
+	mux.HandleFunc("/gm/account/password/reset", a.playerOpsHandler(passwordResetOp, a.callRemote))
+	mux.HandleFunc("/gm/account/password/revoke", a.playerOpsHandler(passwordRevokeOp, a.callRemote))
+	mux.HandleFunc("/gm/bag", a.requirePermission(PermBagRead, a.handleBagQuery))
+	mux.HandleFunc("/gm/bag/grant", a.requirePermission(PermBagGrant, a.handleBagGrant))
+	mux.HandleFunc("/gm/bag/deduct", a.requirePermission(PermBagDeduct, a.handleBagDeduct))
+	a.registerBagOpsRoutes(mux)
+	mux.HandleFunc("/gm/player/kick", a.requirePermission(PermPlayerKick, a.handleKick))
+	mux.HandleFunc("/gm/account/ban", a.requirePermission(PermAccountBan, a.handleAccountBan))
+	mux.HandleFunc("/gm/account/unban", a.requirePermission(PermAccountUnban, a.handleAccountUnban))
+	mux.HandleFunc("/gm/account/mute", a.requirePermission(PermAccountMute, a.handleAccountMute))
+	mux.HandleFunc("/gm/account/unmute", a.requirePermission(PermAccountUnmute, a.handleAccountUnmute))
+	a.registerAccountDevicesRoutes(mux)
+	a.registerOpsSwitchRoutes(mux, a.callRemote)
+	mux.HandleFunc("/gm/world/online", a.requirePermission(PermWorldOnline, a.handleWorldOnline))
+	mux.HandleFunc("/gm/notice", a.requirePermission(PermWorldNotice, a.handleNotice))
 	a.registerMailRoutes(mux)
-	mux.HandleFunc("/gm/time", a.requireAuth(a.handleTime))
-	mux.HandleFunc("/gm/maintenance", a.requireAuth(a.handleMaintenance))
+	a.registerGiftCodeRoutes(mux, a.callRemote)
+	mux.HandleFunc("/gm/time", func(w http.ResponseWriter, r *http.Request) {
+		perm := PermTimeRead
+		if r.Method == http.MethodPost {
+			perm = PermTimeWrite
+		}
+		a.requirePermission(perm, a.handleTime)(w, r)
+	})
+	mux.HandleFunc("/gm/maintenance", func(w http.ResponseWriter, r *http.Request) {
+		perm := PermMaintenanceRead
+		if r.Method == http.MethodPost {
+			perm = PermMaintenanceWrite
+		}
+		a.requirePermission(perm, a.handleMaintenance)(w, r)
+	})
 	mux.Handle("/", spaHandler())
 }
 

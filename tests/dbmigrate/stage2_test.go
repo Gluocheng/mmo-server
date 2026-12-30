@@ -20,7 +20,7 @@ func checkNew(t *testing.T, d *database, cli string) {
 	r.check(t, 0, true, "verify", "-against=current")
 	r.reject(t, 3, diagnostic{"state_mismatch", "state"}, "baseline", "-version=1")
 	r.check(t, 0, false, "up")
-	checkMetadata(t, d, "up")
+	checkMetadata(t, d, latestVersion(d.role), "up")
 	r.check(t, 0, true, "up")
 	r.check(t, 0, true, "verify", "-against=current")
 	args := []string{"verify", "-against=target"}
@@ -33,22 +33,29 @@ func checkNew(t *testing.T, d *database, cli string) {
 	other.reject(t, 2, diagnostic{"instance_mismatch", "server_uuid"}, "up")
 }
 
-// checkMetadata 精确核对成功版本、动作、摘要和元数据表数量，不允许配置库凭空出现导入记录。
-func checkMetadata(t *testing.T, d *database, action string) {
+// checkMetadata 逐版核对成功历史。登记存量只允许第一版是 baseline，之后必须是 up。
+func checkMetadata(t *testing.T, d *database, version int, firstAction string) {
 	t.Helper()
-	m, _ := readManifest(t, d.role)
 	count(t, d.DB, "SELECT COUNT(*) FROM schema_migrations", 1)
-	count(t, d.DB, "SELECT COUNT(*) FROM schema_migrations WHERE version=1 AND dirty=0", 1)
-	count(t, d.DB, "SELECT COUNT(*) FROM mmo_schema_history", 1)
-	var n int
-	must(t, d.QueryRow(`SELECT COUNT(*) FROM mmo_schema_history WHERE version=1 AND db_role=?
- AND action=? AND file_name='000001_baseline.up.sql' AND sql_sha256=? AND schema_sha256=?`, d.role, action, m.SQLHash, m.SchemaHash).Scan(&n))
-	if n != 1 {
-		t.Fatal("历史角色、动作、脚本名或摘要错误")
+	count(t, d.DB, "SELECT version FROM schema_migrations WHERE dirty=0", version)
+	count(t, d.DB, "SELECT COUNT(*) FROM mmo_schema_history", version)
+	var total int
+	for v := 1; v <= version; v++ {
+		m, _ := readVersion(t, d.role, v)
+		action := "up"
+		if v == 1 {
+			action = firstAction
+		}
+		var n int
+		must(t, d.QueryRow(`SELECT COUNT(*) FROM mmo_schema_history WHERE version=? AND db_role=?
+ AND action=? AND file_name=? AND sql_sha256=? AND schema_sha256=?`, v, d.role, action, m.File, m.SQLHash, m.SchemaHash).Scan(&n))
+		if n != 1 {
+			t.Fatalf("第 %d 版历史角色、动作、脚本名或摘要错误", v)
+		}
+		total = len(m.Tables) + 2
 	}
-	total := 21
 	if d.role == "config" {
-		total = 17
+		total++
 		count(t, d.DB, "SELECT COUNT(*) FROM mmo_config_imports", 0)
 	}
 	if len(tableNames(t, d.DB)) != total {
@@ -104,9 +111,11 @@ func wrongBindings(t *testing.T, s *sandbox, cli string) {
 
 // existing 验证有行的合格旧库可接管。业务数据即使只改一个字段也不能通过。
 func existing(t *testing.T, d *database, cli string) {
-	d.reference(t)
+	d.applyVersion(t, 1)
 	if d.role == "player" {
 		oldPlayer(t, d.DB)
+		execSQL(t, d.DB, `INSERT INTO gm_users(username,password_hash,display_name,role,disabled)
+ VALUES ('legacy_admin','hash_a','管理员甲','admin',0),('legacy_operator','hash_b','运营乙','operator',1)`)
 		correctedSlots(t, d.DB)
 		count(t, d.DB, "SELECT MAX(player_id) FROM players", 120345)
 		count(t, d.DB, "SELECT next_value FROM id_sequences WHERE name='player_id'", 150001)
@@ -132,9 +141,13 @@ func existing(t *testing.T, d *database, cli string) {
 	}
 	before := snapshotOf(t, d, true, false)
 	r.check(t, 0, false, "baseline", "-version=1")
-	checkMetadata(t, d, "baseline")
+	checkMetadata(t, d, 1, "baseline")
 	compare(t, before, snapshotOf(t, d, true, false))
 	r.reject(t, 3, diagnostic{"state_mismatch", "state"}, "baseline", "-version=1")
+	if d.role == "player" {
+		checkGMUpgrade(t, d, cli, before)
+		return
+	}
 	r.check(t, 0, true, "up")
 }
 
@@ -162,7 +175,7 @@ func interrupted(t *testing.T, s *sandbox, cli string) {
 				execSQL(t, d.DB, strings.SplitN(raw, ";\n", 2)[0])
 				count(t, d.DB, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", 3)
 			} else {
-				d.reference(t)
+				d.applyVersion(t, 1)
 				execSQL(t, d.DB, "INSERT INTO schema_migrations VALUES(1,0)")
 				if kind != "cleanMissingHistory" {
 					execSQL(t, d.DB, `INSERT INTO mmo_schema_history(version,db_role,file_name,sql_sha256,schema_sha256,action,release_id)
@@ -234,7 +247,7 @@ func compete(t *testing.T, s *sandbox, cli string) {
 	_, err = gate.ExecContext(ctx, "UNLOCK TABLES")
 	must(t, err)
 	must(t, <-done)
-	checkMetadata(t, d, "up")
+	checkMetadata(t, d, latestVersion(d.role), "up")
 	second.check(t, 0, true, "up")
 }
 
@@ -253,6 +266,7 @@ func exercise(t *testing.T, s *sandbox, cli string) {
 	defects(t, s, cli)
 	interrupted(t, s, cli)
 	if cli != "" {
+		t.Run("DB-08A/interruptGMHistory", func(t *testing.T) { crashBeforeGMHistory(t, s, cli) })
 		t.Run("DB-08A/competition", func(t *testing.T) { compete(t, s, cli) })
 	}
 }

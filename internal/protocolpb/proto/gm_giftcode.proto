@@ -1,0 +1,125 @@
+syntax = "proto3";
+
+package mmo.protocol.v1;
+
+option go_package = "github.com/example/mmo-server/internal/protocolpb/gen;protocolpb";
+
+import "gm_ops.proto";
+
+// 礼包码批次奖励道具。同 item_id 在服务端合并后按编号升序保存。
+message GmGiftCodeItem {
+  int32 item_id = 1 [json_name = "itemId"];
+  int32 count = 2 [json_name = "count"];
+}
+
+// GM 创建礼包码批次（内部请求）。access 仅由 GM HTTP 鉴权后注入，游戏服事务内再复核。
+message GmGiftCodeCreateRequest {
+  string request_id = 1 [json_name = "requestId"];
+  string name = 2 [json_name = "name"];
+  int32 count = 3 [json_name = "count"];
+  int64 starts_at = 4 [json_name = "startsAt"];
+  int64 ends_at = 5 [json_name = "endsAt"];
+  repeated GmGiftCodeItem items = 6 [json_name = "items"];
+  int32 max_redemptions = 7 [json_name = "maxRedemptions"];
+  GmOpsAccess access = 8 [json_name = "access"];
+  // 仅由 HTTP 具名会话写入，在游戏服事务内复核签发版本。
+  int64 session_version = 9 [json_name = "sessionVersion"];
+}
+
+// 创建响应中的单个完整礼包码；仅创建响应与导出接口返回完整码。
+message GmGiftCodeCreated {
+  int64 code_id = 1 [json_name = "codeId"];
+  string code = 2 [json_name = "code"];
+}
+
+message GmGiftCodeCreateResponse {
+  int64 batch_id = 1 [json_name = "batchId"];
+  repeated GmGiftCodeCreated codes = 2 [json_name = "codes"];
+  int32 count = 3 [json_name = "count"];
+  string request_id = 4 [json_name = "requestId"];
+}
+
+// 批次列表视图。时间为 Unix 秒，0 表示未设置。
+message GmGiftCodeBatchView {
+  int64 id = 1 [json_name = "id"];
+  string name = 2 [json_name = "name"];
+  string status = 3 [json_name = "status"];
+  int64 starts_at = 4 [json_name = "startsAt"];
+  int64 ends_at = 5 [json_name = "endsAt"];
+  string created_by = 6 [json_name = "createdBy"];
+  int64 created_at = 7 [json_name = "createdAt"];
+  int32 count = 8 [json_name = "count"];
+}
+
+message GmGiftCodeBatchListRequest {
+  int32 page = 1 [json_name = "page"];
+  int32 page_size = 2 [json_name = "pageSize"];
+  GmOpsAccess access = 3 [json_name = "access"];
+  // 仅由 HTTP 具名会话写入，在游戏服事务内复核签发版本。
+  int64 session_version = 4 [json_name = "sessionVersion"];
+}
+
+message GmGiftCodeBatchListResponse {
+  repeated GmGiftCodeBatchView list = 1 [json_name = "list"];
+  int64 total = 2 [json_name = "total"];
+  int32 page = 3 [json_name = "page"];
+  int32 page_size = 4 [json_name = "pageSize"];
+}
+
+// 礼包码列表项仅返回掩码，不返回完整码。
+message GmGiftCodeView {
+  int64 code_id = 1 [json_name = "codeId"];
+  string code_masked = 2 [json_name = "codeMasked"];
+  string status = 3 [json_name = "status"];
+  int32 redeemed_count = 4 [json_name = "redeemedCount"];
+  int32 max_redemptions = 5 [json_name = "maxRedemptions"];
+}
+
+message GmGiftCodeListRequest {
+  int64 batch_id = 1 [json_name = "batchId"];
+  int32 page = 2 [json_name = "page"];
+  int32 page_size = 3 [json_name = "pageSize"];
+  GmOpsAccess access = 4 [json_name = "access"];
+  // 仅由 HTTP 具名会话写入，在游戏服事务内复核签发版本。
+  int64 session_version = 5 [json_name = "sessionVersion"];
+}
+
+message GmGiftCodeListResponse {
+  repeated GmGiftCodeView list = 1 [json_name = "list"];
+  int64 total = 2 [json_name = "total"];
+  int32 page = 3 [json_name = "page"];
+  int32 page_size = 4 [json_name = "pageSize"];
+}
+
+message GmGiftCodeExportRequest {
+  int64 batch_id = 1 [json_name = "batchId"];
+  GmOpsAccess access = 2 [json_name = "access"];
+  // 仅由 HTTP 具名会话写入，在游戏服事务内复核签发版本。
+  int64 session_version = 3 [json_name = "sessionVersion"];
+}
+
+message GmGiftCodeExportItem {
+  int64 code_id = 1 [json_name = "codeId"];
+  string code = 2 [json_name = "code"];
+  string status = 3 [json_name = "status"];
+}
+
+message GmGiftCodeExportResponse {
+  int64 batch_id = 1 [json_name = "batchId"];
+  repeated GmGiftCodeExportItem codes = 2 [json_name = "codes"];
+}
+
+message GmGiftCodeDisableRequest {
+  int64 batch_id = 1 [json_name = "batchId"];
+  string reason = 2 [json_name = "reason"];
+  string request_id = 3 [json_name = "requestId"];
+  GmOpsAccess access = 4 [json_name = "access"];
+  // 仅由 HTTP 具名会话写入，在游戏服事务内复核签发版本。
+  int64 session_version = 5 [json_name = "sessionVersion"];
+}
+
+message GmGiftCodeDisableResponse {
+  int64 batch_id = 1 [json_name = "batchId"];
+  string status = 2 [json_name = "status"];
+  string request_id = 3 [json_name = "requestId"];
+}

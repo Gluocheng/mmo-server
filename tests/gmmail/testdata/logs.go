@@ -99,9 +99,12 @@ func (h *mailLab) expiredSession(t *testing.T) mailUser {
 	return u
 }
 
-// disabledAudit 通过管理接口禁用当前会话对应的账号，沿用原 Cookie 核对明细和总数。
+// disabledAudit 通过管理接口禁用当前会话对应的账号，原 Cookie 查询任何审计都必须返回 401。
 func (h *mailLab) disabledAudit(t *testing.T) {
-	u := h.operator
+	// 单独建号，重新启用或改回原角色都不会恢复旧 Cookie，其他子项仍使用原来的运营账号。
+	name, password := "recheck"+token(5), token(15)
+	h.call(t, h.admin, "users", mailInput{"username": name, "password": password, "role": "operator", "reason": "隔离登录态复核"}).ok(t)
+	u := h.login(t, name, password, "operator")
 	id := checkedID(t, u.id)
 	const mailPath = "ops/logs?action=mail.send"
 	before := h.call(t, u, mailPath, nil).ok(t).logs
@@ -110,32 +113,42 @@ func (h *mailLab) disabledAudit(t *testing.T) {
 	}
 	setDisabled := func(disabled bool) {
 		t.Helper()
-		h.call(t, h.admin, "users/disable", mailInput{"id": id, "disabled": disabled}).ok(t)
+		h.call(t, h.admin, "users/disable", mailInput{"id": id, "disabled": disabled, "reason": "验证禁用后旧会话拒绝"}).ok(t)
 		mailCount(t, h.player, 1, "SELECT COUNT(*) FROM gm_users WHERE id=? AND disabled=?", id, disabled)
 	}
-	defer setDisabled(false)
-	setDisabled(true)
-	if !h.redis.Exists(h.prefix + ":gm:sess:" + u.cookie) {
-		t.Fatal("未保留有效期内的旧会话，不能验证禁用后重新查权")
-	}
-	var ordinary int64
-	must(t, h.player.QueryRow("SELECT COUNT(*) FROM gm_ops_logs WHERE action NOT LIKE 'mail.%'").Scan(&ordinary))
-	if ordinary == 0 {
-		t.Fatal("缺少普通日志，无法核对计数")
-	}
-	for _, tc := range []struct {
-		path  string
-		total int64
-	}{
-		{"ops/logs", ordinary}, {"ops/logs?pageSize=1", ordinary},
-		{mailPath, 0}, {"ops/logs?action=mail.resume.reject&allowMail=true", 0},
-	} {
-		got := h.call(t, u, tc.path, nil).ok(t).logs
-		if got.exposesMail || got.Total == nil || *got.Total != tc.total || got.List == nil ||
-			len(got.List) != min(got.PageSize, int(tc.total)) || got.PageSize <= 0 {
-			t.Fatalf("禁用后旧会话可见邮件审计或普通记录计数错误，路径 %s", tc.path)
+	func() {
+		defer setDisabled(false)
+		setDisabled(true)
+		if !h.redis.Exists(h.prefix + ":gm:sess:" + u.cookie) {
+			t.Fatal("未保留有效期内的旧会话，不能验证禁用后重新查权")
 		}
+		for _, path := range []string{"ops/logs", "ops/logs?pageSize=1", mailPath, "ops/logs?action=mail.resume.reject&allowMail=true"} {
+			h.call(t, u, path, nil).reject(t, 401)
+		}
+	}()
+	h.call(t, u, "ops/logs", nil).reject(t, 401)
+	h.call(t, u, "mail/context", nil).reject(t, 403)
+	u = h.login(t, name, password, "operator")
+	h.call(t, u, "mail/context", nil).ok(t)
+	// 保留原会话并更换其绑定，旧 Cookie 即使升为管理员也不能继续查询。
+	setRole := func(role string) {
+		t.Helper()
+		h.call(t, h.admin, "users/role", mailInput{"userId": u.id, "role": role, "reason": "校验角色快照"}).ok(t)
 	}
+	setRole("admin")
+	admin := h.login(t, name, password, "admin")
+	h.call(t, u, "ops/logs", nil).reject(t, 401)
+	h.call(t, u, mailPath, nil).reject(t, 401)
+	h.call(t, u, "mail/context", nil).reject(t, 403)
+	setRole(u.role)
+	h.call(t, u, "ops/logs", nil).reject(t, 401)
+	h.call(t, u, "mail/context", nil).reject(t, 403)
+	// 两次改绑之间完全不发送旧 Cookie，仍须永久失效。
+	setRole("admin")
+	h.call(t, admin, "auth/me", nil).reject(t, 401)
+	setRole("operator")
+	mailCount(t, h.player, 1, "SELECT COUNT(*) FROM gm_users WHERE id=? AND session_version=5", id)
+	h.call(t, h.login(t, name, password, "operator"), "mail/context", nil).ok(t)
 }
 
 // logVisibility 将邮件和普通记录交错排列，从独立连接取全集，在内存中过滤后分页核对。
@@ -187,6 +200,11 @@ func (h *mailLab) logVisibility(t *testing.T) {
 			if q.page > 0 {
 				page, size = q.page, 1
 				path += fmt.Sprintf("?operator=%s&page=%d&pageSize=1", h.operator.name, page)
+			}
+			// 过期或有效 Cookie 都不能与共享令牌混带。
+			if who.user.cookie != "" && (who.user.token || who.user.bearer) {
+				h.call(t, who.user, path, nil).reject(t, 403)
+				continue
 			}
 			var want []logEntry
 			for _, row := range all {

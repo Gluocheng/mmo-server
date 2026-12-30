@@ -162,7 +162,7 @@ func sendMail(ctx context.Context, source string, req *pb.GmMailSendRequest, all
 	if errors.Is(err, errGMPlayerMissing) {
 		return nil, code.PlayerNotFound
 	}
-	if errors.Is(err, errMailAccess) || errors.Is(err, errMailTarget) || errors.Is(err, errMailUnverified) {
+	if errors.Is(err, errMailAccess) || errors.Is(err, errMailTarget) || errors.Is(err, errMailUnverified) || IsGMOpsUnverified(err) {
 		return nil, mailAccessCode(err)
 	}
 	if replay || errors.Is(err, ErrMailInvalid) {

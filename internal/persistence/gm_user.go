@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"time"
 
 	clog "github.com/cherry-game/cherry/logger"
 	"github.com/example/mmo-server/internal/code"
+	"github.com/example/mmo-server/internal/gmauth"
 	"github.com/example/mmo-server/internal/persistence/model"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
@@ -20,9 +22,9 @@ import (
 
 const (
 	// GMRoleAdmin 可开号、禁用、改密。
-	GMRoleAdmin = model.GMRoleAdmin
-	// GMRoleOperator 与管理员玩法权限相同，不能管号。
-	GMRoleOperator = model.GMRoleOperator
+	GMRoleAdmin = gmauth.AdminRole
+	// GMRoleOperator 的初始权限由 gmauth 提供，后续按库内权限行判定。
+	GMRoleOperator = gmauth.OperatorRole
 	// GMSystemOperator 共享 token 机器调用写入审计的操作者名。
 	GMSystemOperator = "system"
 	// GMSessionTTL 控制台 Cookie 会话有效期。
@@ -34,9 +36,11 @@ var (
 	ErrGMUserNotFound       = errors.New("gm user not found")
 	ErrGMUserDisabled       = errors.New("gm user disabled")
 	ErrGMUserExists         = errors.New("gm user exists")
-	ErrGMLastAdmin          = errors.New("cannot disable last admin")
+	ErrGMLastAdmin          = errors.New("cannot remove last active admin")
 	ErrGMInvalidRole        = errors.New("invalid gm role")
-	ErrGMWeakPassword       = errors.New("password too short")
+	ErrGMWeakPassword       = errors.New("invalid password length")
+	ErrGMInvalidUser        = errors.New("invalid username or display name")
+	ErrGMInvalidReason      = errors.New("invalid reason")
 	ErrGMSessionGone        = errors.New("gm session not found")
 	ErrGMSessionUnavailable = errors.New("gm session unavailable")
 )
@@ -49,14 +53,23 @@ type GMUserView struct {
 	Role          string `json:"role"`
 	Disabled      bool   `json:"disabled"`
 	CreatedAtUnix int64  `json:"createdAtUnix"`
+	// 仅供登录签发使用，与校验通过的密码哈希来自同一行快照，禁止在查询用户时对外输出。
+	SessionVersion int64 `json:"-"`
 }
 
 // GMSession 存在 Redis 或测试内存中的登录态。
 type GMSession struct {
-	UserID      int64  `json:"userId"`
-	Username    string `json:"username"`
-	Role        string `json:"role"`
-	DisplayName string `json:"displayName"`
+	UserID         int64  `json:"userId"`
+	Username       string `json:"username"`
+	Role           string `json:"role"`
+	DisplayName    string `json:"displayName"`
+	SessionVersion int64  `json:"sessionVersion"`
+}
+
+// matchesUser 同时核对签发时的会话版本，账号状态变回原值也不能让旧 Cookie 重新生效。
+func (s GMSession) matchesUser(u *model.GMUser) bool {
+	return !u.Disabled && u.ID == s.UserID && u.Username == s.Username && u.Role == s.Role &&
+		s.SessionVersion >= 0 && u.SessionVersion == s.SessionVersion
 }
 
 type memSess struct {
@@ -79,17 +92,19 @@ func gmKeyPrefix() string {
 
 func gmUserView(u model.GMUser) GMUserView {
 	return GMUserView{
-		ID:            u.ID,
-		Username:      u.Username,
-		DisplayName:   u.DisplayName,
-		Role:          u.Role,
-		Disabled:      u.Disabled,
-		CreatedAtUnix: u.CreatedAt.Unix(),
+		ID:             u.ID,
+		Username:       u.Username,
+		DisplayName:    u.DisplayName,
+		Role:           u.Role,
+		Disabled:       u.Disabled,
+		CreatedAtUnix:  u.CreatedAt.Unix(),
+		SessionVersion: u.SessionVersion,
 	}
 }
 
+// validGMRole 只校验角色编码格式；角色是否已登记由 gm_roles 决定。
 func validGMRole(role string) bool {
-	return role == GMRoleAdmin || role == GMRoleOperator
+	return gmauth.IsValidRoleCode(role)
 }
 
 // EnsureGMBootstrap 仅在 gm_users 为空且用户名密码非空时插入管理员。
@@ -117,22 +132,58 @@ func EnsureGMBootstrap(username, password string) error {
 	return nil
 }
 
-// CreateGMUser 创建运营账号。
+// CreateGMUser 用于可信的引导或测试初始化。HTTP 管理请求必须通过 CreateGMUserAs。
 func CreateGMUser(username, password, displayName, role string) (*GMUserView, error) {
-	if err := ensureDB(); err != nil {
+	var view *GMUserView
+	err := WithinTx(context.Background(), func(tc context.Context) error {
+		var err error
+		view, err = createGMUserTx(DBFromContext(tc), username, password, displayName, role)
+		return err
+	})
+	if err != nil {
 		return nil, err
 	}
+	return view, nil
+}
+
+// gmReasonContainsPassword 在写入前检查原始原因，同时防止去掉密码两端空白后仍被写入审计。
+func gmReasonContainsPassword(reason, password string) bool {
+	trimmed := strings.TrimSpace(password)
+	return password != "" && strings.Contains(reason, password) || trimmed != "" && strings.Contains(reason, trimmed)
+}
+
+// CreateGMUserAs 在管理员复核与同事务审计下创建用户，不记录密码。
+func CreateGMUserAs(ctx context.Context, actor GMSession, username, password, displayName, role, reason string) (*GMUserView, error) {
+	var view *GMUserView
+	err := gmAdminWrite(ctx, actor, "gm.user.create", reason, func(tx *gorm.DB) (string, error) {
+		if gmReasonContainsPassword(reason, password) {
+			return "", ErrGMInvalidReason
+		}
+		var err error
+		view, err = createGMUserTx(tx, username, password, displayName, role)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("userId=%d role=%s", view.ID, view.Role), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return view, nil
+}
+
+// createGMUserTx 创建账号时锁住目标角色直到提交，避免与角色删除并发导致悬空引用。
+func createGMUserTx(tx *gorm.DB, username, password, displayName, role string) (*GMUserView, error) {
 	username = strings.TrimSpace(username)
 	displayName = strings.TrimSpace(displayName)
-	role = strings.TrimSpace(role)
-	if username == "" {
-		return nil, fmt.Errorf("username empty")
+	if username == "" || len([]rune(username)) > 64 || len([]rune(displayName)) > 64 {
+		return nil, ErrGMInvalidUser
 	}
-	if len(password) < gmMinPasswordLen {
+	if len(password) < gmMinPasswordLen || len(password) > 72 {
 		return nil, ErrGMWeakPassword
 	}
-	if !validGMRole(role) {
-		return nil, ErrGMInvalidRole
+	if err := requireGMRole(tx, role); err != nil {
+		return nil, err
 	}
 	if displayName == "" {
 		displayName = username
@@ -147,7 +198,7 @@ func CreateGMUser(username, password, displayName, role string) (*GMUserView, er
 		DisplayName:  displayName,
 		Role:         role,
 	}
-	if err := db.Create(&u).Error; err != nil {
+	if err := tx.Create(&u).Error; err != nil {
 		if isUniqueViolation(err) {
 			return nil, ErrGMUserExists
 		}
@@ -208,52 +259,89 @@ func AuthenticateGMUser(username, password string) (*GMUserView, error) {
 	return &v, nil
 }
 
-// SetGMUserDisabled 禁用或启用；不能禁用最后一个未禁用 admin。
+// SetGMUserDisabled 用于可信内部调用，与管理员改绑操作使用同一把锁。
 func SetGMUserDisabled(id int64, disabled bool) error {
-	if err := ensureDB(); err != nil {
-		return err
-	}
-	var u model.GMUser
-	if err := db.First(&u, id).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrGMUserNotFound
-		}
-		return err
-	}
-	if disabled && u.Role == GMRoleAdmin && !u.Disabled {
-		var n int64
-		if err := db.Model(&model.GMUser{}).
-			Where("role = ? AND disabled = ?", GMRoleAdmin, false).
-			Count(&n).Error; err != nil {
+	return WithinTx(context.Background(), func(tc context.Context) error {
+		tx := DBFromContext(tc)
+		if err := lockGMAdmin(tx); err != nil {
 			return err
 		}
-		if n <= 1 {
-			return ErrGMLastAdmin
-		}
-	}
-	return db.Model(&u).Update("disabled", disabled).Error
+		return setGMUserDisabledTx(tx, id, disabled)
+	})
 }
 
-// SetGMUserPassword 管理员重置密码。
-func SetGMUserPassword(id int64, password string) error {
-	if err := ensureDB(); err != nil {
+// SetGMUserDisabledAs 由当前有效的内置管理员启用或禁用账号。
+func SetGMUserDisabledAs(ctx context.Context, actor GMSession, id int64, disabled bool, reason string) error {
+	return gmAdminWrite(ctx, actor, "gm.user.disable", reason, func(tx *gorm.DB) (string, error) {
+		return fmt.Sprintf("userId=%d disabled=%t", id, disabled), setGMUserDisabledTx(tx, id, disabled)
+	})
+}
+
+// changeGMUserAndExpireTx 仅在 gmUserForUpdate 已锁定账号后调用。版本和账号变更同一条语句写入，
+// 审计失败一并回滚，禁止溢出后复用旧版本。
+func changeGMUserAndExpireTx(tx *gorm.DB, u *model.GMUser, column string, value any) error {
+	if u.SessionVersion < 0 || u.SessionVersion == math.MaxInt64 {
+		return ErrGMSessionUnavailable
+	}
+	res := tx.Model(u).Updates(map[string]any{column: value, "session_version": u.SessionVersion + 1})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		return ErrGMSessionUnavailable
+	}
+	return nil
+}
+
+// setGMUserDisabledTx 在串行管理事务内保护最后一个启用的管理员。
+func setGMUserDisabledTx(tx *gorm.DB, id int64, disabled bool) error {
+	u, err := gmUserForUpdate(tx, id)
+	if err != nil {
 		return err
 	}
-	if len(password) < gmMinPasswordLen {
+	if u.Disabled == disabled {
+		return nil
+	}
+	if disabled {
+		if err := protectLastGMAdmin(tx, u); err != nil {
+			return err
+		}
+		return changeGMUserAndExpireTx(tx, u, "disabled", true)
+	}
+	return tx.Model(u).Update("disabled", false).Error
+}
+
+// SetGMUserPassword 用于可信内部调用。HTTP 重置密码必须复核管理员身份。
+func SetGMUserPassword(id int64, password string) error {
+	return WithinTx(context.Background(), func(tc context.Context) error {
+		return setGMUserPasswordTx(DBFromContext(tc), id, password)
+	})
+}
+
+// SetGMUserPasswordAs 即使目标是普通账号也只允许有效管理员重置，避免通过接管账号提权。
+func SetGMUserPasswordAs(ctx context.Context, actor GMSession, id int64, password, reason string) error {
+	return gmAdminWrite(ctx, actor, "gm.user.password", reason, func(tx *gorm.DB) (string, error) {
+		if gmReasonContainsPassword(reason, password) {
+			return "", ErrGMInvalidReason
+		}
+		return fmt.Sprintf("userId=%d", id), setGMUserPasswordTx(tx, id, password)
+	})
+}
+
+// setGMUserPasswordTx 先校验 bcrypt 输入上限，审计不能包含明文或散列。
+func setGMUserPasswordTx(tx *gorm.DB, id int64, password string) error {
+	if len(password) < gmMinPasswordLen || len(password) > 72 {
 		return ErrGMWeakPassword
 	}
-	var u model.GMUser
-	if err := db.First(&u, id).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrGMUserNotFound
-		}
+	u, err := gmUserForUpdate(tx, id)
+	if err != nil {
 		return err
 	}
 	hash, err := hashPassword(password)
 	if err != nil {
 		return err
 	}
-	return db.Model(&u).Update("password_hash", hash).Error
+	return changeGMUserAndExpireTx(tx, u, "password_hash", hash)
 }
 
 func gmSessKey(token string) string {
@@ -332,7 +420,8 @@ func GetGMSession(token string) (*GMSession, error) {
 		gmSessMu.Unlock()
 	}
 	var sess GMSession
-	if err := json.Unmarshal([]byte(raw), &sess); err != nil || sess.UserID <= 0 || sess.Username == "" || !validGMRole(sess.Role) {
+	// 历史会话缺少版本字段时按 0 处理，绝不查询账号后替旧会话补成当前版本。
+	if err := json.Unmarshal([]byte(raw), &sess); err != nil || sess.UserID <= 0 || sess.Username == "" || !validGMRole(sess.Role) || sess.SessionVersion < 0 {
 		return nil, ErrGMSessionUnavailable
 	}
 	return &sess, nil

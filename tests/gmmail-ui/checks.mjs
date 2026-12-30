@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { job, mail, player, receipt, target, unsafeText, version } from './stub.mjs'
+import { job, mail, operatorPermissions, player, receipt, target, unsafeText, version } from './stub.mjs'
 
 // 控制台实际加载、浏览器断网、隔离存储和协议桩有独立自检。此处不声明验证了邮件页面。
 export async function preflight({ page, context, origin, gm }) {
@@ -33,6 +33,8 @@ const storage = page => page.evaluate(() => JSON.stringify(sessionStorage))
 const jobs = gm => gm.reads.filter(r => r.key === 'mail/job')
 const confirmAll = '确认全服发送'
 const secret = '仅限隔离测试的草稿'
+const privateBody = '自定义角色的未提交正文'
+const repair = '隔离环境已修复'
 const blocked = async control => !(await control.isVisible()) || await control.isDisabled()
 
 // 以渲染帧作为输入后的同步点，异步步骤还须等待相应的界面或请求事件。
@@ -119,7 +121,7 @@ async function unknown(t, fault = 504, all = false) {
 async function resumePreview(page) {
   await lookupJob(page)
   await seen(page, version)
-  await field(page, /修复原因/).fill('隔离环境已修复')
+  await field(page, /修复原因/).fill(repair)
   await button(page, '核查恢复').click()
   await submit(page).waitFor()
 }
@@ -141,6 +143,8 @@ async function checkSession(page, status, action) {
     action(),
   ])
   assert.equal(response.status(), status)
+  const body = await response.json()
+  assert.equal(body.code, { 200: 0, 401: 40029, 403: 40032, 503: 40090 }[status])
   if (status === 503) {
     await seen(page, '暂时无法核实登录身份')
     const url = new URL(page.url())
@@ -150,6 +154,7 @@ async function checkSession(page, status, action) {
     assert(!await retry(page).isVisible())
     assert(!(await page.locator('body').innerText()).includes(secret))
   }
+  return body
 }
 
 export const checks = {
@@ -350,8 +355,9 @@ export const checks = {
 
   async 'operator 单发 · 大编号、道具合并、双击、无管理权限' (t) {
     const { page, gm } = t
-    gm.me.role = 'operator'
+    gm.me = { ...gm.me, role: 'operator', permissions: [...operatorPermissions] }
     await open(t)
+    assert(!await text(page, '账号与角色').isVisible())
     await lookupJob(page)
     assert(await blocked(button(page, '核查恢复')))
     await draft(page)
@@ -442,7 +448,10 @@ export const checks = {
     // 仅由桩接收临时登录输入，不记录输入值。
     await field(other, /用户名/).fill(gm.me.username)
     await field(other, /密码/).fill('dummy-input')
-    await button(other, '登录').click()
+    const [login] = await Promise.all([other.waitForResponse(origin + '/gm/auth/login'), button(other, '登录').click()])
+    const identity = await login.json()
+    assert.equal(identity.userId, gm.me.userId)
+    assert(!Object.hasOwn(identity, 'permissions'), '登录响应不能替代 /gm/auth/me 授权')
     await other.waitForURL(origin + '/')
     await page.reload()
     await seen(page, 'gm-test-b')
@@ -486,12 +495,28 @@ export const checks = {
 
   async '混带令牌 · 具名上下文拒绝时禁用写入口' (t) {
     const { page, origin, gm } = t
-    await page.setExtraHTTPHeaders({ 'X-GM-Token': 'synthetic-only' })
-    await page.goto(origin + '/mail')
+    // 仅给上下文请求混入令牌，避免更早的 /auth/me 拒绝掩盖本例的邮件守卫。
+    await page.route(origin + '/gm/mail/context', route => route.fallback({
+      headers: { ...route.request().headers(), 'X-GM-Token': 'synthetic-only' },
+    }))
+    const [response] = await Promise.all([page.waitForResponse(origin + '/gm/mail/context'), page.goto(origin + '/mail')])
+    assert.equal(response.status(), 403)
+    assert.equal((await response.json()).code, 40032)
     await seen(page, /无操作权限/)
     assert(!await text(page, '新建邮件').isVisible())
     assert.equal(gm.writes.length, 0)
     assert(gm.reads.some(r => r.key === 'mail/context'))
+  },
+
+  async '混带令牌 · 会话入口拒绝时不进入任何邮件接口' ({ page, origin, gm }) {
+    await page.setExtraHTTPHeaders({ 'X-GM-Token': 'synthetic-only' })
+    await checkSession(page, 403, () => page.goto(origin + '/mail'))
+    await seen(page, '没有控制台访问权限')
+    await button(page, '退出登录').waitFor()
+    assert.equal(new URL(page.url()).pathname, '/no-access')
+    assert(!await text(page, '新建邮件').isVisible())
+    assert.deepEqual(gm.reads, [])
+    assert.deepEqual(gm.writes, [])
   },
 
   async '暂停恢复 · 大版本、进度差、成功后显示再次暂停' (t) {
@@ -505,7 +530,7 @@ export const checks = {
     const body = verifyPost(gm, 'resume')
     assert.equal(body.pauseVersion, version)
     assert.equal(body.jobId, job)
-    assert.equal(body.reason, '隔离环境已修复')
+    assert.equal(body.reason, repair)
     assert(jobs(gm).length >= 3)
     assert(await text(page, '已暂停').isVisible())
   },
@@ -586,4 +611,162 @@ for (const op of ['send', 'send-all', 'resume']) {
       assert.equal(gm.writes.length, 0)
     }
   }
+}
+
+// 同一个自定义角色使用三组最小授权。单发需要核对收件人，恢复需要查询任务，全服发送不依赖查询。
+const single = { op: 'send', grant: 'mail.send', needs: ['gm.player.read', 'mail.read'], success: '单人邮件已投递' }
+const scopes = [
+  single,
+  { op: 'send-all', grant: 'mail.send_all', needs: [], success: '已建任务' },
+  { op: 'resume', grant: 'mail.resume', needs: ['mail.read'], success: '已取得恢复回执' },
+]
+
+// 除操作范围外，确认步骤与原有用例一致。使用独有正文，区分未提交表单和历史记录。
+async function customPreview({ page, origin, gm }, { op, grant, needs }) {
+  const permissions = ['gm.me', 'mail.context', ...needs, grant]
+  gm.me = { ...gm.me, role: 'mail_shift', permissions }
+  const [me, context] = await Promise.all([
+    checkSession(page, 200, () => page.goto(origin + '/mail')),
+    page.waitForResponse(origin + '/gm/mail/context'),
+  ])
+  assert.deepEqual(me.permissions, [...permissions].sort())
+  assert.equal(me.role, 'mail_shift')
+  assert.equal(me.userId, gm.me.userId)
+  const binding = await context.json()
+  assert.equal(binding.userId, me.userId)
+  assert.equal(binding.role, me.role)
+  assert(!Object.hasOwn(binding, 'permissions'), '邮件上下文不能授予权限')
+  if (op === 'send-all') {
+    await seen(page, '建单时所有未删除角色都会收到')
+    for (const label of ['邮件查询', '投递任务', '领取记录', '核对角色']) assert(!await text(page, label).isVisible())
+    await field(page, /标题/).fill(secret)
+  } else {
+    await seen(page, '历史21号')
+    if (op === 'resume') {
+      assert(!await text(page, '新建邮件').isVisible())
+      await resumePreview(page)
+      await seen(page, repair)
+      return
+    }
+    await draft(page)
+    assert(!await text(page, '全服').isVisible())
+  }
+  assert(await blocked(button(page, '添加附件')))
+  await field(page, /邮件正文/).fill(privateBody)
+  await button(page, '预览邮件').click()
+  await submit(page).waitFor()
+  await text(page, privateBody).waitFor()
+  if (op === 'send-all') {
+    assert(await submit(page).isDisabled())
+    await confirmation(page).fill(confirmAll)
+  }
+}
+
+// 检查隐藏表单和浮层，防止只遮住了旧预览，重新切页后仍可读到原文。
+async function noPreviousContent(page) {
+  await page.locator('.mail-preview').waitFor({ state: 'detached' })
+  const leaked = await page.evaluate(markers => {
+    const values = Array.from(document.querySelectorAll('input,textarea'), el => el.value)
+    const sources = [document.body.textContent, ...values, JSON.stringify(localStorage)]
+    return markers.some(marker => sources.some(value => value.includes(marker)))
+  }, [secret, privateBody, repair])
+  assert(!leaked, '撤权后仍可看到旧标题、正文或修复原因')
+  assert(!await submit(page).isVisible())
+  assert(!await retry(page).isVisible())
+}
+
+// 只撤销指定权限，不改账号、角色、Cookie、路由或目标。必须在当前确认操作中读到新授权。
+async function revokeAndSubmit({ page, gm }, grant) {
+  const { userId, username, role, permissions } = gm.me
+  assert(permissions.includes(grant))
+  gm.me.permissions = permissions.filter(p => p !== grant)
+  const me = await checkSession(page, grant === 'gm.me' ? 403 : 200, () => submit(page).click())
+  if (grant === 'gm.me') {
+    assert(!Object.hasOwn(me, 'permissions'))
+    await button(page, '退出登录').waitFor()
+  } else {
+    assert.deepEqual([me.userId, me.username, me.role], [userId, username, role])
+    assert.deepEqual(me.permissions, [...gm.me.permissions].sort())
+  }
+  await submit(page).waitFor({ state: 'hidden' })
+}
+
+for (const scope of scopes) {
+  const { op, grant, success } = scope
+  checks['自定义角色 · 最小授权 ' + grant + ' 可执行'] = async t => {
+    const { gm, page } = t
+    await customPreview(t, scope)
+    await doubleSubmit(page)
+    await seen(page, success)
+    const body = verifyPost(gm, op)
+    if (op === 'resume') {
+      assert.deepEqual([body.jobId, body.pauseVersion, body.reason], [job, version, repair])
+      await seen(page, String(BigInt(version) + 1n))
+    } else {
+      assert.deepEqual([body.title, body.content], [secret, privateBody])
+      if (op === 'send') assert.equal(body.playerId, player)
+      else {
+        assert(!Object.hasOwn(body, 'playerId'))
+        assert(gm.reads.every(r => r.key === 'mail/context'), '无邮件读取权限时发起了额外查询')
+      }
+    }
+    assert(!gm.reads.some(r => r.key === 'config/catalog'))
+    assert(!(await storage(page)).includes(body.requestId))
+  }
+}
+
+// 只保留写权限也不能跳过控制台、邮件上下文、读信或核角任一前置检查。
+const revoked = [
+  ...scopes.map(scope => [scope, scope.grant, scope.op === 'send-all' ? '当前仅可核对邮件环境' : '历史21号']),
+  [single, 'gm.me', '没有控制台访问权限'],
+  [single, 'mail.context', '登录身份或目标已变化'],
+  [single, 'mail.read', '当前仅可核对邮件环境'],
+  [single, 'gm.player.read', '历史21号'],
+]
+for (const [scope, grant, expected] of revoked) {
+  checks['同账号撤权 · 确认前收回 ' + grant + ' 清除预览并禁止提交'] = async t => {
+    const { gm, page } = t
+    await customPreview(t, scope)
+    const reads = gm.reads.length
+    await revokeAndSubmit(t, grant)
+    await seen(page, expected)
+    // 收回全服发送后仍可核对环境。按剩余权限精确比对重新挂载时的查询，不能遗漏或越权。
+    const canEnter = gm.me.permissions.includes('gm.me') && gm.me.permissions.includes('mail.context')
+    const canRead = canEnter && gm.me.permissions.includes('mail.read')
+    const expectedReads = new Set()
+    if (canEnter) expectedReads.add('mail/context')
+    if (canRead) expectedReads.add('mail/list')
+    assert.deepEqual(new Set(gm.reads.slice(reads).map(r => r.key)), expectedReads)
+    if (!canRead) assert(!(await page.locator('body').textContent()).includes(unsafeText), '撤权后仍保留旧历史原文')
+    if (scope.op === 'resume') {
+      await lookupJob(page)
+      assert(!await button(page, '核查恢复').isVisible())
+    } else assert(!await text(page, '新建邮件').isVisible())
+    await noPreviousContent(page)
+    const cached = await storage(page)
+    for (const marker of [secret, privateBody, repair]) assert(!cached.includes(marker))
+    assert.equal(gm.writes.length, 0, '撤权后浏览器仍然尝试写入')
+  }
+}
+
+// 未知结果要保留原单号供人工核对，但撤权后不允许复核正文或发起重试，原截止时间仍然有效。
+checks['同账号撤权 · 原号重试确认中收回权限不回显、不重发、不续期'] = async t => {
+  const { gm, page } = t
+  await page.clock.install()
+  await customPreview(t, single)
+  gm.results.push(504)
+  await submit(page).click()
+  await retry(page).waitFor()
+  const original = verifyPost(gm, 'send')
+  await page.clock.fastForward(13 * 60 * 1000)
+  await retry(page).click()
+  await text(page, privateBody).waitFor()
+  await revokeAndSubmit(t, 'mail.send')
+  await seen(page, original.requestId)
+  await noPreviousContent(page)
+  await page.clock.fastForward(121000)
+  await seen(page, /暂存已到期/)
+  const cached = await storage(page)
+  for (const marker of [original.requestId, privateBody, secret]) assert(!cached.includes(marker))
+  assert.equal(gm.writes.length, 1)
 }

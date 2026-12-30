@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+package mmo.protocol.v1;
+
+option go_package = "github.com/example/mmo-server/internal/protocolpb/gen;protocolpb";
+
+// GM 运营读写的内部身份信息，仅由 GM HTTP 鉴权后注入，游戏服事务内再按库复核。
+message GmOpsAccess {
+  int64 user_id = 1 [json_name = "userId"];
+  string username = 2 [json_name = "username"];
+  string role = 3 [json_name = "role"];
+  string route = 4 [json_name = "route"];
+  string target_id = 5 [json_name = "targetId"];
+  // Cookie 签发版本。显式 0 也须复核，只有旧礼包协议单独在请求顶层携带版本。
+  optional int64 session_version = 6 [json_name = "sessionVersion"];
+}
+
+message GmPlayerRenameRequest {
+  int64 player_id = 1 [json_name = "playerId"];
+  string new_name = 2 [json_name = "newName"];
+  string reason = 3 [json_name = "reason"];
+  string request_id = 4 [json_name = "requestId"];
+  GmOpsAccess access = 5 [json_name = "access"];
+}
+
+message GmPlayerRenameResponse {
+  int64 player_id = 1 [json_name = "playerId"];
+  string name = 2 [json_name = "name"];
+  string request_id = 3 [json_name = "requestId"];
+}
+
+message GmPlayerRestoreRequest {
+  int64 player_id = 1 [json_name = "playerId"];
+  string new_name = 2 [json_name = "newName"];
+  string reason = 3 [json_name = "reason"];
+  string request_id = 4 [json_name = "requestId"];
+  GmOpsAccess access = 5 [json_name = "access"];
+}
+
+message GmPlayerRestoreResponse {
+  int64 player_id = 1 [json_name = "playerId"];
+  string name = 2 [json_name = "name"];
+  int64 uid = 3 [json_name = "uid"];
+  string request_id = 4 [json_name = "requestId"];
+}
+
+message GmAccountPasswordResetRequest {
+  int64 uid = 1 [json_name = "uid"];
+  string new_password = 2 [json_name = "newPassword"];
+  string reason = 3 [json_name = "reason"];
+  string request_id = 4 [json_name = "requestId"];
+  GmOpsAccess access = 5 [json_name = "access"];
+}
+
+message GmAccountPasswordResetResponse {
+  int64 uid = 1 [json_name = "uid"];
+  string token_revoke = 2 [json_name = "tokenRevoke"];
+  string request_id = 3 [json_name = "requestId"];
+}
+
+message GmAccountPasswordRevokeRequest {
+  int64 uid = 1 [json_name = "uid"];
+  string request_id = 2 [json_name = "requestId"];
+  GmOpsAccess access = 3 [json_name = "access"];
+}
+
+message GmAccountPasswordRevokeResponse {
+  int64 uid = 1 [json_name = "uid"];
+  bool revoked = 2 [json_name = "revoked"];
+}
+
+// 清包和改槽共用内部载荷。方法名决定操作和阶段，槽号 0 有效，必须区分缺失。
+message GmBagOpsRequest {
+  int64 player_id = 1 [json_name = "playerId"];
+  int32 bag_type = 2 [json_name = "bagType"];
+  optional int32 from_slot = 3 [json_name = "fromSlot"];
+  optional int32 to_slot = 4 [json_name = "toSlot"];
+  string preview_id = 5 [json_name = "previewId"];
+  string confirm_name = 6 [json_name = "confirmName"];
+  string confirm_text = 7 [json_name = "confirmText"];
+  string request_id = 8 [json_name = "requestId"];
+  GmOpsAccess access = 9 [json_name = "access"];
+}
+
+// 预览和回执按方法仅填充相应字段，空包清理也显式返回两个 0。
+message GmBagOpsResponse {
+  string preview_id = 1 [json_name = "previewId"];
+  int64 player_id = 2 [json_name = "playerId"];
+  int32 bag_type = 3 [json_name = "bagType"];
+  optional int32 from_slot = 4 [json_name = "fromSlot"];
+  optional int32 to_slot = 5 [json_name = "toSlot"];
+  string snapshot_hash = 6 [json_name = "snapshotHash"];
+  int64 operator_id = 7 [json_name = "operatorId"];
+  string summary = 8 [json_name = "summary"];
+  string confirm_name = 9 [json_name = "confirmName"];
+  string confirm_phrase = 10 [json_name = "confirmPhrase"];
+  int64 expires_at = 11 [json_name = "expiresAt"];
+  string target_id = 12 [json_name = "targetId"];
+  string node_id = 13 [json_name = "nodeId"];
+  string request_id = 14 [json_name = "requestId"];
+  optional int32 removed_slots = 15 [json_name = "removedSlots"];
+  optional int64 removed_item_count = 16 [json_name = "removedItemCount"];
+  string action = 17 [json_name = "action"];
+}

@@ -101,9 +101,14 @@ func scheduleAccountCacheRefresh(ctx context.Context, nickname string, uid int64
 
 }
 
-// findOrCreateAccountInTx 在事务内查号或建号。passwordHash 是调用方在事务外算好的哈希，
-// 只在需要新建时使用；账号已存在时丢弃，改用库里已有的哈希校验。
+// findOrCreateAccountInTx 保留仅取 UID 的事务入口。
 func findOrCreateAccountInTx(ctx context.Context, nickname, password, passwordHash string) (int64, error) {
+	a, err := findOrCreateLoginInTx(ctx, nickname, password, passwordHash)
+	return a.UID, err
+}
+
+// findOrCreateLoginInTx 在同一行上校验密码并取得版本，新账号的哈希由调用方在事务外计算。
+func findOrCreateLoginInTx(ctx context.Context, nickname, password, passwordHash string) (VerifiedLogin, error) {
 
 	var acc model.Account
 
@@ -113,19 +118,19 @@ func findOrCreateAccountInTx(ctx context.Context, nickname, password, passwordHa
 
 		if !verifyPassword(acc.Password, password) {
 
-			return 0, ErrInvalidPassword
+			return VerifiedLogin{}, ErrInvalidPassword
 
 		}
 
 		scheduleAccountCacheRefresh(ctx, nickname, acc.UID, acc.Password)
 
-		return acc.UID, nil
+		return VerifiedLogin{UID: acc.UID, PasswordChangedAt: acc.PasswordChangedAt}, nil
 
 	}
 
 	if err != gorm.ErrRecordNotFound {
 
-		return 0, err
+		return VerifiedLogin{}, err
 
 	}
 
@@ -133,13 +138,13 @@ func findOrCreateAccountInTx(ctx context.Context, nickname, password, passwordHa
 		var hErr error
 		passwordHash, hErr = hashPassword(password)
 		if hErr != nil {
-			return 0, hErr
+			return VerifiedLogin{}, hErr
 		}
 	}
 
 	uid, err := nextUID()
 	if err != nil {
-		return 0, err
+		return VerifiedLogin{}, err
 	}
 
 	acc = model.Account{
@@ -159,13 +164,13 @@ func findOrCreateAccountInTx(ctx context.Context, nickname, password, passwordHa
 
 		if qErr != nil {
 
-			return 0, err
+			return VerifiedLogin{}, err
 
 		}
 
 		if !verifyPassword(existed.Password, password) {
 
-			return 0, ErrInvalidPassword
+			return VerifiedLogin{}, ErrInvalidPassword
 
 		}
 
@@ -175,7 +180,7 @@ func findOrCreateAccountInTx(ctx context.Context, nickname, password, passwordHa
 
 	scheduleAccountCacheRefresh(ctx, nickname, acc.UID, acc.Password)
 
-	return acc.UID, nil
+	return VerifiedLogin{UID: acc.UID, PasswordChangedAt: acc.PasswordChangedAt}, nil
 
 }
 

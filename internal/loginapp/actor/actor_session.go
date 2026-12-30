@@ -113,6 +113,9 @@ func (p *ActorSessionWorker) refreshToken(req *protocol.RefreshTokenRequest) (*p
 		if c := rejectIfBanned(uid); c != code.OK {
 			return nil, c
 		}
+	} else if !errors.Is(err, persistence.ErrRefreshTokenInvalid) {
+		// 查询版本或会话失败不能跳过封禁检查。仅缺失或失效的刷新令牌交由轮换入口区分重放。
+		return nil, code.LoginFail
 	}
 	accessToken, accessExpireAt, refreshToken, refreshExpireAt, _, err := persistence.RotateTokenPairByRefreshToken(req.RefreshToken)
 	if err != nil {

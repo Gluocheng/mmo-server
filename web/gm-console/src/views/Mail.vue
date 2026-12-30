@@ -1,6 +1,6 @@
 <template>
   <n-card title="邮件管理" class="mail">
-    <template #header-extra><router-link to="/logs">操作记录</router-link></template>
+    <template #header-extra><router-link v-if="can('gm.audit.read')" to="/logs">操作记录</router-link></template>
     <n-spin v-if="loading" description="正在核对账号和目标…" />
     <n-alert v-else-if="!context" type="error">
       {{ failure }}
@@ -17,15 +17,15 @@
         </n-tooltip>
       </n-space>
       <n-alert v-if="!catalog.length && !loadingCatalog" type="warning">
-        道具目录不可用，可发送纯通知。历史道具按 ID 显示。
-        <n-button size="small" @click="refreshCatalog">重新加载</n-button>
+        道具目录不可用，历史道具按 ID 显示。<span v-if="composable">可发送纯通知。</span>
+        <n-button v-if="can('gm.config.read')" size="small" @click="refreshCatalog">重新加载</n-button>
       </n-alert>
       <n-alert v-if="pending && !busy" type="warning" title="原单结果待核对">
         <div>{{ labels[pending.op] }} · {{ localTime(pending.created) }} · 截至 {{ localTime(pending.deadline) }}</div>
         <div>请求号 {{ pending.body.requestId }}</div>
         <p>请先查历史和操作记录。仅可同账号、同目标按原单重试，不能换号补发。退出或到期前请留存编号。</p>
         <n-space>
-          <n-button type="warning" @click="review()">复核原单</n-button>
+          <n-button v-if="canMail(context, pending.op)" type="warning" @click="review()">复核原单</n-button>
           <n-button @click="copy(pending.body.requestId)">复制请求号</n-button>
         </n-space>
       </n-alert>
@@ -39,23 +39,24 @@
         <n-space style="margin-top: 8px">
           <n-button size="small" @click="copy(receipt.requestId)">复制请求号</n-button>
           <n-button v-if="receipt.op === 'send'" size="small" @click="copy(receipt.playerMailId)">复制收件编号</n-button>
-          <n-button v-if="receipt.op === 'send'" size="small" @click="showClaims(receipt)">查领取</n-button>
-          <n-button v-else size="small" @click="showJob(receipt.jobId)">跟踪任务</n-button>
+          <n-button v-if="readable && receipt.op === 'send'" size="small" @click="showClaims(receipt)">查领取</n-button>
+          <n-button v-else-if="readable" size="small" @click="showJob(receipt.jobId)">跟踪任务</n-button>
         </n-space>
       </n-alert>
-      <n-tabs v-model:value="tab" type="line" animated>
-        <n-tab name="list">邮件查询</n-tab>
-        <n-tab name="compose">新建邮件</n-tab>
-        <n-tab name="job">投递任务</n-tab>
-        <n-tab name="claims">领取记录</n-tab>
+      <n-alert v-if="!readable && !composable" type="info">当前仅可核对邮件环境。查询需要 mail.read，单发还需 gm.player.read 和 mail.send。</n-alert>
+      <n-tabs v-else v-model:value="tab" type="line" animated>
+        <n-tab v-if="readable" name="list">邮件查询</n-tab>
+        <n-tab v-if="composable" name="compose">新建邮件</n-tab>
+        <n-tab v-if="readable" name="job">投递任务</n-tab>
+        <n-tab v-if="readable" name="claims">领取记录</n-tab>
       </n-tabs>
-      <MailHistory v-show="tab === 'list'" @job="showJob" @claims="showClaims" />
-      <div v-show="tab === 'compose'" :inert="locked ? '' : null">
+      <MailHistory v-if="readable" v-show="tab === 'list'" @job="showJob" @claims="showClaims" />
+      <div v-if="composable" v-show="tab === 'compose'" :inert="locked ? '' : null">
         <MailCompose :key="editorKey" :context="context" :catalog="catalog" :locked="locked" @preview="review" />
       </div>
-      <MailJob v-show="tab === 'job'" ref="tasks" :context="context" :active="tab === 'job'"
+      <MailJob v-if="readable" v-show="tab === 'job'" ref="tasks" :context="context" :active="tab === 'job'"
         :locked="locked" @preview="review" />
-      <MailHistory v-show="tab === 'claims'" ref="claims" claims />
+      <MailHistory v-if="readable" v-show="tab === 'claims'" ref="claims" claims />
     </n-space>
   </n-card>
 
@@ -114,12 +115,12 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useMessage } from 'naive-ui'
-import { currentUser } from '../auth.js'
+import { can, currentUser } from '../auth.js'
 import { bagTypeName, itemName, loadCatalog } from '../catalog.js'
 import MailCompose from '../mail/MailCompose.vue'
 import MailJob from '../mail/MailJob.vue'
 import MailHistory from '../mail/MailHistory.vue'
-import { check, CONFIRM_ALL } from '../mail/model.js'
+import { canMail, check, CONFIRM_ALL } from '../mail/model.js'
 import { fetchContext } from '../mail/service.js'
 import { MAIL_RESET, resetMailSession } from '../mail/session.js'
 import { useOrders } from '../mail/orders.js'
@@ -129,6 +130,8 @@ const resultLabels = { send: '单人邮件已投递', 'send-all': '已建任务'
 const message = useMessage()
 const tab = ref('list')
 const context = shallowRef(null)
+const readable = computed(() => canMail(context.value, 'read'))
+const composable = computed(() => canMail(context.value, 'send') || canMail(context.value, 'send-all'))
 const catalog = shallowRef([])
 const loadingCatalog = ref(false)
 const tasks = ref(null)
@@ -149,6 +152,7 @@ watch(receipt, result => {
 
 // 切换和联查均保留历史页的筛选与分页。
 function showJob(id) {
+  if (!readable.value) return
   tab.value = 'job'
   tasks.value?.open(id)
 }
@@ -219,10 +223,11 @@ async function initialize() {
     const actual = await fetchContext()
     if (n !== epoch) return
     const me = currentUser()
-    check(me?.username === actual.username && me.role === actual.role, '登录身份不一致，请刷新页面')
+    check(me?.userId === actual.userId && me.username === actual.username && me.role === actual.role, '登录身份不一致，请刷新页面')
     context.value = actual
+    tab.value = readable.value ? 'list' : 'compose'
     restore()
-    refreshCatalog()
+    if (can('gm.config.read')) refreshCatalog()
   } catch (e) {
     if (n === epoch) failure.value = e.message
   } finally {

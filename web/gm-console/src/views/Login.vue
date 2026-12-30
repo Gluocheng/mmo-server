@@ -1,6 +1,6 @@
 <template>
   <div class="login-wrap">
-    <n-card title="GM 控制台" style="width: 380px" :bordered="false">
+    <n-card title="GM 控制台" style="width: min(380px, 94vw)" :bordered="false">
       <p class="hint">使用具名运营账号登录。</p>
       <n-form @submit.prevent="submit">
         <n-form-item label="用户名">
@@ -54,6 +54,7 @@ async function submit() {
   } catch {
     error.value = '暂时无法确认登录结果，请检查网络后重试'
   } finally {
+    password.value = ''
     busy.value = false
   }
 }

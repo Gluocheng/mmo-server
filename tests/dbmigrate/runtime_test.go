@@ -90,12 +90,20 @@ func (d *database) restricted(t *testing.T, importer bool) credential {
 // playerRights 只列本轮业务操作实际需要的表，不给网关账号任何业务表权限。
 var playerRights = map[string]map[string]string{
 	"login": {"accounts": "SELECT,INSERT,UPDATE"},
-	"gm":    {"gm_users": "SELECT,INSERT"},
+	"gm":    {"gm_users": "SELECT,INSERT", "gm_roles": "SELECT"},
 	"game": {
 		"players": "SELECT,UPDATE", "player_equipment": "SELECT", "inventory_items": "SELECT,INSERT,UPDATE",
 		"player_mails": "SELECT,UPDATE", "mail_claim_logs": "SELECT,INSERT", "mails": "SELECT",
 		"mail_attachments": "SELECT", "gm_ops_logs": "INSERT", "player_reward_claims": "SELECT",
 	},
+}
+
+// TestGMBootstrapRights 独立约束引导账号的业务表权限，避免授权和验收共用同一清单时误放宽。
+func TestGMBootstrapRights(t *testing.T) {
+	want := map[string]string{"gm_users": "SELECT,INSERT", "gm_roles": "SELECT"}
+	if !maps.Equal(playerRights["gm"], want) {
+		t.Fatalf("GM 引导权限不符，实际 %v，预期 %v", playerRights["gm"], want)
+	}
 }
 
 // restrictedFor 逐表授权，显式验证无全局或库级权限，逐项核对表授权。
@@ -174,14 +182,13 @@ func (l *runtimeLab) migrated(t *testing.T, role string, legacy bool) *database 
 	d := l.newDB(t, role)
 	r := newRun(t, d, l.migrate, legacy)
 	if legacy {
-		d.reference(t)
+		d.applyVersion(t, 1)
 		oldPlayer(t, d.DB)
 		execSQL(t, d.DB, "DELETE FROM inventory_items")
 		execSQL(t, d.DB, "DELETE FROM mail_delivery_jobs")
 		r.check(t, 0, false, "baseline", "-version=1")
-	} else {
-		r.check(t, 0, false, "up")
 	}
+	r.check(t, 0, false, "up")
 	return d
 }
 

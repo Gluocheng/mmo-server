@@ -5,6 +5,7 @@ import { installMailSession, loadOrder, MAIL_RESET, MAX_AGE, storeOrder } from '
 import { newOrder } from './service.js'
 
 const session = {
+  permissions: ['gm.me', 'gm.user.manage', 'gm.player.read', 'mail.context', 'mail.read', 'mail.send', 'mail.send_all', 'mail.resume'],
   code: 0, username: 'mock-a', displayName: '模拟甲', role: 'admin', userId: '9007199254740993',
   environment: 'fixture', remoteSubject: 'fixture.route', targetId: 'f'.repeat(64), maxItems: 10,
 }
@@ -46,12 +47,12 @@ afterEach(() => {
   delete globalThis.document
 })
 
-test('身份复查遇 503、断网或未知角色，隐藏旧权限、不跳登录、不清其他标签及原单', async () => {
+test('身份复查遇 503、断网或非法角色，隐藏旧权限、不跳登录、不清其他标签及原单', async () => {
   for (const failure of [
     () => Response.json(session, { status: 503 }),
     () => { throw new TypeError('模拟断网') },
     () => new Response('bad json'),
-    () => Response.json({ ...session, role: 'unknown' }),
+    () => Response.json({ ...session, role: 'bad-role' }),
     () => Response.json({ ...session, code: 40076 }),
   ]) {
     respond = () => Response.json(session)
@@ -70,10 +71,10 @@ test('身份复查遇 503、断网或未知角色，隐藏旧权限、不跳登�
     assert.deepEqual(signals, [])
     assert.deepEqual(loadOrder(session), pending)
   }
-  respond = () => Response.json({ ...session, role: 'operator' })
+  respond = () => Response.json({ ...session, role: 'operator', permissions: ['gm.me', 'mail.context'] })
   const user = await fetchMe()
   assert.equal(authDecision(mail, user), true)
-  assert.deepEqual(authDecision({ path: '/users', meta: { admin: true } }, user), { path: '/' })
+  assert.deepEqual(authDecision({ path: '/users', meta: {} }, user), { path: '/' })
   assert.equal(isAdmin(), false)
 })
 

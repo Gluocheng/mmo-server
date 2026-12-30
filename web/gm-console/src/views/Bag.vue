@@ -2,7 +2,8 @@
   <n-card title="查背包">
     <n-space vertical>
       <n-input v-model:value="playerId" placeholder="角色 ID" @keyup.enter="query" />
-      <n-select
+      <n-input v-if="!bagOptions.length" v-model:value="bagType" placeholder="背包类型 ID" />
+      <n-select v-else
         v-model:value="bagType"
         :options="bagOptions"
         placeholder="选择背包类型"
@@ -10,7 +11,7 @@
       />
       <n-button type="primary" :loading="busy" @click="query">查询</n-button>
       <n-alert v-if="error" type="error">{{ error }}</n-alert>
-      <n-data-table v-if="rows.length" :columns="columns" :data="rows" :bordered="true" />
+      <n-data-table :scroll-x="650" v-if="rows.length" :columns="columns" :data="rows" :bordered="true" />
       <n-empty v-else-if="queried && !error" description="背包为空" />
     </n-space>
   </n-card>
@@ -18,6 +19,8 @@
 
 <script setup>
 import { onMounted, ref } from 'vue'
+import { can } from '../auth.js'
+import { exactId, intField } from '../ops/writeModel.js'
 import { apiGet } from '../api.js'
 import { bagTypeName, bagTypeOptions, defaultBagType, itemName, loadCatalog } from '../catalog.js'
 
@@ -37,10 +40,11 @@ const columns = [
 ]
 
 async function ensureCatalog() {
+  if (!can('gm.config.read')) return
   await loadCatalog()
   bagOptions.value = bagTypeOptions(true)
   if (bagType.value === null) {
-    bagType.value = defaultBagType()
+    bagType.value = defaultBagType() || null
   }
 }
 
@@ -69,6 +73,7 @@ async function queryOne(pid, type) {
 }
 
 async function query() {
+  if (busy.value || !can('gm.bag.read')) return
   error.value = ''
   rows.value = []
   queried.value = false
@@ -83,7 +88,8 @@ async function query() {
   }
   busy.value = true
   try {
-    await ensureCatalog()
+    exactId(pid)
+    intField(bagType.value, '背包类型', bagOptions.value.length ? 0 : 1)
     const types =
       Number(bagType.value) === 0
         ? bagOptions.value.filter((o) => o.value > 0).map((o) => o.value)

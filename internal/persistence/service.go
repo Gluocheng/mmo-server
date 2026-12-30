@@ -5,18 +5,31 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/example/mmo-server/internal/persistence/model"
 	"github.com/example/mmo-server/internal/protocol"
 )
 
-// LoginOrCreateAccount 登录或注册账号，MySQL 写操作在统一事务内完成，缓存于提交后刷新。
+// VerifiedLogin 仅在登录服内部传递校验时的账号和版本，避免将哈希或密码传回父 Actor。
+type VerifiedLogin struct {
+	UID               int64
+	PasswordChangedAt int64
+}
+
+// LoginOrCreateAccountContext 兼容仅查询登录账号 ID 的调用方。
 func LoginOrCreateAccountContext(parent context.Context, nickname, password string) (int64, error) {
+	account, err := VerifyOrCreateLogin(parent, nickname, password)
+	return account.UID, err
+}
+
+// VerifyOrCreateLogin 登录或注册账号，同时保留本次所校验密码对应的版本。
+func VerifyOrCreateLogin(parent context.Context, nickname, password string) (VerifiedLogin, error) {
 	if err := ensureDB(); err != nil {
-		return 0, err
+		return VerifiedLogin{}, err
 	}
 	nickname = strings.TrimSpace(nickname)
 	password = strings.TrimSpace(password)
 	if nickname == "" || password == "" {
-		return 0, fmt.Errorf("nickname or password empty")
+		return VerifiedLogin{}, fmt.Errorf("nickname or password empty")
 	}
 
 	ctx, cancel := opContext(parent)
@@ -26,10 +39,20 @@ func LoginOrCreateAccountContext(parent context.Context, nickname, password stri
 	if rdb != nil {
 		if cached, err := rdb.Get(ctx, cacheKey).Result(); err == nil {
 			if uid, hash, ok := parseAccountCacheValue(cached); ok {
-				if verifyPassword(hash, password) {
-					return uid, nil
+				// 改密后的删缓存可能失败，也可能有在途登录回填旧值。只使用与权威账号行一致的哈希。
+				var current model.Account
+				err := DBFromContext(ctx).WithContext(ctx).Select("password", "password_changed_at").
+					Where("uid = ? AND nickname = ?", uid, nickname).Take(&current).Error
+				if err != nil {
+					return VerifiedLogin{}, err
 				}
-				return 0, ErrInvalidPassword
+				if hash != current.Password {
+					scheduleAccountCacheRefresh(ctx, nickname, uid, current.Password)
+				}
+				if verifyPassword(current.Password, password) {
+					return VerifiedLogin{UID: uid, PasswordChangedAt: current.PasswordChangedAt}, nil
+				}
+				return VerifiedLogin{}, ErrInvalidPassword
 			}
 		}
 	}
@@ -38,16 +61,16 @@ func LoginOrCreateAccountContext(parent context.Context, nickname, password stri
 	// 账号若已存在，这份哈希会被事务内的校验分支丢弃，属于可接受的浪费。
 	passwordHash, err := hashPassword(password)
 	if err != nil {
-		return 0, err
+		return VerifiedLogin{}, err
 	}
 
-	var uid int64
+	var account VerifiedLogin
 	err = WithinTx(ctx, func(txCtx context.Context) error {
 		var innerErr error
-		uid, innerErr = findOrCreateAccountInTx(txCtx, nickname, password, passwordHash)
+		account, innerErr = findOrCreateLoginInTx(txCtx, nickname, password, passwordHash)
 		return innerErr
 	})
-	return uid, err
+	return account, err
 }
 
 func LoginOrCreateAccount(nickname, password string) (int64, error) {

@@ -4,9 +4,9 @@
   "player": {
     "server_uuid": "00000000-0000-4000-8000-000000000001",
     "database": "replace_player",
-    "version": 1,
-    "sql_sha256": "986affdb9efdd95b5c62cafacb00b06c7f1957af1c977b2e106218c8cae5395a",
-    "schema_sha256": "d7856c97b48cfd20498e656c7ca5b0b791fbef1563664d1555f2fbe79ceb2ec8"
+    "version": 2,
+    "sql_sha256": "7a0ecf8f0e06bf190c2a1b77247f1ad94f840817335b942b4f124fa7c63aac62",
+    "schema_sha256": "db6b0abd3276124b4bcaa7a4e32420147bb1c9c8cec213c47fd5b67e0b868143"
   },
   "config": {
     "server_uuid": "00000000-0000-4000-8000-000000000001",

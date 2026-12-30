@@ -1,3 +1,5 @@
+import { watch } from 'vue'
+import { can, currentUser } from './auth.js'
 import { apiGet } from './api.js'
 
 const catalog = {
@@ -5,9 +7,16 @@ const catalog = {
   items: [],
 }
 
+// 不复用其他账号或旧权限下的道具名称和选项。
+watch(currentUser, () => {
+  catalog.bagTypes = []
+  catalog.items = []
+}, { flush: 'sync' })
+
 export async function loadCatalog() {
+  if (!can('gm.config.read')) return catalog
   const data = await apiGet('/gm/config/catalog')
-  if (data.code && data.code !== 0) {
+  if (data._http !== 200 || data.code !== 0) {
     throw new Error(data.message || `业务码 ${data.code}`)
   }
   catalog.bagTypes = Array.isArray(data.bagTypes) ? data.bagTypes : []

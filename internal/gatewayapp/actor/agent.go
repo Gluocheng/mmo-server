@@ -113,7 +113,8 @@ func (p *AgentActor) issueToken(session *cproto.Session, req *protocol.IssueToke
 		return
 	}
 	if rsp.AccessToken != "" {
-		if agent, ok := pomelo.GetAgentWithSID(p.ActorID()); ok {
+		// 已绑定的连接请求另一组凭据时，不替换当前登录态用于刷新、登出的令牌。
+		if agent, ok := pomelo.GetAgentWithSID(p.ActorID()); ok && matchesLogin(agent.Session(), rsp.Uid, strings.TrimSpace(req.DeviceId)) {
 			agent.Session().Set(sessionkey.AccessToken, rsp.AccessToken)
 			agent.Session().Set(sessionkey.Token, rsp.AccessToken)
 			agent.Session().Set(sessionkey.RefreshToken, rsp.RefreshToken)
@@ -164,37 +165,23 @@ func (p *AgentActor) login(session *cproto.Session, req *protocol.TokenLoginRequ
 		ServerId:    req.ServerId,
 		DeviceId:    deviceID,
 	}
+	// 让运营踢线在本次校验和绑定都完成之后枚举，避免漏掉已经校验过的旧凭据。
+	loginBarrier.RLock()
+	defer loginBarrier.RUnlock()
 	errCode := p.App().ActorSystem().CallWait(p.PathString(), target, "authToken", authReq, rsp)
 	if code.IsFail(errCode) {
 		pomelo.ResponseCode(p, session.AgentPath, session.Sid, session.GetMID(), mapAuthCode(errCode, code.LoginRPCFail))
 		return
 	}
-	if rsp.Uid < 1 {
+	if rsp.Uid < 1 || session.Sid != agent.SID() {
 		pomelo.ResponseCode(p, session.AgentPath, session.Sid, session.GetMID(), code.LoginFail)
 		return
 	}
 
 	policy, maxDevices := sessionPolicyConfig()
-	if policy == policyDeviceLimit {
-		allowed, err := persistence.RegisterDeviceSession(rsp.Uid, deviceID, maxDevices)
-		if err != nil {
-			clog.Warnf("register device session fail uid=%d device=%s err=%v", rsp.Uid, deviceID, err)
-			pomelo.ResponseCode(p, session.AgentPath, session.Sid, session.GetMID(), code.LoginFail)
-			return
-		}
-		if !allowed {
-			pomelo.ResponseCode(p, session.AgentPath, session.Sid, session.GetMID(), code.DeviceLimitReached)
-			return
-		}
-	}
-
-	oldAgent, err := pomelo.Bind(session.Sid, rsp.Uid)
-	if err != nil {
-		clog.Warnf("bind uid fail: %v", err)
-		if policy == policyDeviceLimit {
-			_ = persistence.RemoveDeviceSession(rsp.Uid, deviceID)
-		}
-		pomelo.ResponseCode(p, session.AgentPath, session.Sid, session.GetMID(), code.LoginFail)
+	oldAgent, bindCode := bindLogin(agent, rsp.Uid, deviceID, policy, maxDevices)
+	if bindCode != code.OK {
+		pomelo.ResponseCode(p, session.AgentPath, session.Sid, session.GetMID(), bindCode)
 		return
 	}
 	if policy == policyKickOld {
@@ -207,7 +194,44 @@ func (p *AgentActor) login(session *cproto.Session, req *protocol.TokenLoginRequ
 	agent.Session().Set(sessionkey.AccessToken, accessToken)
 	agent.Session().Set(sessionkey.Token, accessToken)
 	agent.Session().Set(sessionkey.DeviceID, deviceID)
+	// 所有会话策略（kick_old/coexist/device_limit）登录成功后都写入设备记录；失败只记日志不阻断登录。
+	recordDeviceLogin(rsp.Uid, deviceID, session.Sid, clientIPFromRemoteAddr(agent.RemoteAddr()), nodeIDOf(p))
 	pomelo.Response(p, session.AgentPath, session.Sid, session.GetMID(), rsp)
+}
+
+// matchesLogin 对照当前连接的实际绑定。认证返回的 UID 才可信，不能只看请求带来的设备名。
+func matchesLogin(s *cproto.Session, uid int64, deviceID string) bool {
+	return !s.IsBind() || (s.Uid == uid && s.GetString(sessionkey.DeviceID) == deviceID)
+}
+
+// bindLogin 同一 SID 未退出时只允许原账号、原设备。拒绝必须发生在占用名额和变更索引之前，
+// 既不删除原设备，也不能影响另一个 SID 上合法的登录。原绑定无需重复写入框架 UID 索引。
+func bindLogin(agent *pomelo.Agent, uid int64, deviceID, policy string, maxDevices int) (*pomelo.Agent, int32) {
+	if !matchesLogin(agent.Session(), uid, deviceID) {
+		return nil, code.LoginFail
+	}
+	if agent.IsBind() {
+		return nil, code.OK
+	}
+	if policy == policyDeviceLimit {
+		allowed, err := persistence.RegisterDeviceSession(uid, deviceID, maxDevices)
+		if err != nil {
+			clog.Warnf("register device session fail uid=%d err=%v", uid, err)
+			return nil, code.LoginFail
+		}
+		if !allowed {
+			return nil, code.DeviceLimitReached
+		}
+	}
+	old, err := agent.Bind(uid)
+	if err != nil {
+		clog.Warnf("bind uid fail: %v", err)
+		if policy == policyDeviceLimit {
+			_ = persistence.RemoveDeviceSession(uid, deviceID)
+		}
+		return nil, code.LoginFail
+	}
+	return old, code.OK
 }
 
 func (p *AgentActor) refreshToken(session *cproto.Session, req *protocol.RefreshTokenRequest) {
@@ -237,6 +261,10 @@ func (p *AgentActor) refreshToken(session *cproto.Session, req *protocol.Refresh
 	agent.Session().Set(sessionkey.AccessToken, rsp.AccessToken)
 	agent.Session().Set(sessionkey.Token, rsp.AccessToken)
 	agent.Session().Set(sessionkey.RefreshToken, rsp.RefreshToken)
+	// 刷新成功后更新设备记录的 lastSeenAt/expireAt；记录缺失时按本连接补建。
+	if session.Uid > 0 {
+		recordDeviceRefresh(session.Uid, agent.Session().GetString(sessionkey.DeviceID), session.Sid, clientIPFromRemoteAddr(agent.RemoteAddr()), nodeIDOf(p))
+	}
 	pomelo.Response(p, session.AgentPath, session.Sid, session.GetMID(), rsp)
 }
 
@@ -285,7 +313,10 @@ func (p *AgentActor) logout(session *cproto.Session, req *protocol.LogoutRequest
 	}
 
 	if session.Uid > 0 {
-		_ = persistence.RemoveDeviceSession(session.Uid, agent.Session().GetString(sessionkey.DeviceID))
+		deviceID := agent.Session().GetString(sessionkey.DeviceID)
+		_ = persistence.RemoveDeviceSession(session.Uid, deviceID)
+		// 登出删除本连接的设备记录（按 gatewaySid 条件删除，避免误删同设备新会话记录）。
+		removeDeviceRecord(session.Uid, deviceID, session.Sid)
 	}
 	// 先入发送队列再 Unbind。pomelo.Response 按 sid 异步查表，Unbind 会立刻删掉记录，客户端收不到回包。
 	agent.Response(session, rsp)
@@ -312,7 +343,10 @@ func (p *AgentActor) setSession(req *protocol.StringKeyValue) {
 func (p *AgentActor) OnSessionClose(agent *pomelo.Agent) {
 	session := agent.Session()
 	if session.Uid > 0 {
-		_ = persistence.RemoveDeviceSession(session.Uid, session.GetString(sessionkey.DeviceID))
+		deviceID := session.GetString(sessionkey.DeviceID)
+		_ = persistence.RemoveDeviceSession(session.Uid, deviceID)
+		// 仅当记录仍是本连接写入（gatewaySid 一致）才删除，防止踢旧连接时误删同设备新会话记录。
+		removeDeviceRecord(session.Uid, deviceID, session.Sid)
 	}
 	serverID := session.GetString(sessionkey.ServerID)
 	if serverID == "" {

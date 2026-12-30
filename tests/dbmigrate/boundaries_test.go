@@ -12,7 +12,7 @@ import (
 // 先由管理员确认触发器存在，再用实际检查账号证明无法枚举，拒绝仅看全局 GRANT 的实现。
 func partialRevokes(t *testing.T, s *sandbox, cli string) {
 	d := s.newDB(t, "player")
-	d.reference(t)
+	d.applyVersion(t, 1)
 	execSQL(t, d.DB, "CREATE TRIGGER concealed BEFORE INSERT ON players FOR EACH ROW SET NEW.uid=NEW.uid")
 	const list = "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()"
 	count(t, d.DB, list, 1)

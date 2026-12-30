@@ -10,7 +10,9 @@ import (
 	"strings"
 
 	"github.com/example/mmo-server/internal/gtime"
+	"github.com/example/mmo-server/internal/persistence/model"
 	"github.com/redis/go-redis/v9"
+	"gorm.io/gorm"
 )
 
 func accessTokenKey(token string) string {
@@ -38,7 +40,18 @@ func newToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
-func IssueTokenPairContext(parent context.Context, uid int64, deviceID string) (accessToken string, accessExpireAt int64, refreshToken string, refreshExpireAt int64, err error) {
+// IssueTokenPairContext 为已确认身份的账号签发当前密码版本的令牌。
+func IssueTokenPairContext(parent context.Context, uid int64, deviceID string) (string, int64, string, int64, error) {
+	return issueTokenPairContext(parent, uid, deviceID, nil)
+}
+
+// IssueLoginTokenPair 仅接受密码校验时的版本，防止并发重置后为旧密码签发新版本令牌。
+func IssueLoginTokenPair(uid int64, deviceID string, verifiedVersion int64) (string, int64, string, int64, error) {
+	return issueTokenPairContext(context.Background(), uid, deviceID, &verifiedVersion)
+}
+
+// issueTokenPairContext 在写 Redis 前校验版本，之后即使发生重置也只会写入已经失效的旧版本。
+func issueTokenPairContext(parent context.Context, uid int64, deviceID string, verifiedVersion *int64) (accessToken string, accessExpireAt int64, refreshToken string, refreshExpireAt int64, err error) {
 	if err = Init(); err != nil {
 		return "", 0, "", 0, err
 	}
@@ -52,11 +65,38 @@ func IssueTokenPairContext(parent context.Context, uid int64, deviceID string) (
 
 	ctx, cancel := opContext(parent)
 	defer cancel()
-	return issueTokenPairWithUID(ctx, uid, deviceID)
+	version, err := accountTokenVersion(ctx, uid)
+	if err != nil {
+		return "", 0, "", 0, err
+	}
+	if verifiedVersion != nil && *verifiedVersion != version {
+		return "", 0, "", 0, ErrInvalidPassword
+	}
+	return issueTokenPairAtVersion(ctx, uid, deviceID, version)
 }
 
 func IssueTokenPair(uid int64, deviceID string) (accessToken string, accessExpireAt int64, refreshToken string, refreshExpireAt int64, err error) {
 	return IssueTokenPairContext(context.Background(), uid, deviceID)
+}
+
+// accountTokenVersion 始终从账号表读版本，Redis 清理失败或昵称缓存过期都不能延长旧令牌的寿命。
+func accountTokenVersion(ctx context.Context, uid int64) (int64, error) {
+	var acc model.Account
+	err := db.WithContext(ctx).Select("password_changed_at").Where("uid = ?", uid).Take(&acc).Error
+	return acc.PasswordChangedAt, err
+}
+
+// verifiedToken 对账号不存在、格式错误和版本失效统一返回对应的无效令牌错误。
+func verifiedToken(ctx context.Context, raw string, invalid error) (int64, string, int64, error) {
+	uid, device, version, err := parseTokenValue(raw)
+	if err != nil {
+		return 0, "", 0, invalid
+	}
+	current, err := accountTokenVersion(ctx, uid)
+	if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && current != version) {
+		return 0, "", 0, invalid
+	}
+	return uid, device, version, err
 }
 
 func VerifyAccessTokenContext(parent context.Context, token, requestDeviceID string) (int64, string, error) {
@@ -77,7 +117,7 @@ func VerifyAccessTokenContext(parent context.Context, token, requestDeviceID str
 	if err != nil {
 		return 0, "", err
 	}
-	uid, tokenDeviceID, err := parseTokenValue(raw)
+	uid, tokenDeviceID, _, err := verifiedToken(ctx, raw, ErrAccessTokenInvalid)
 	if err != nil {
 		return 0, "", err
 	}
@@ -117,13 +157,40 @@ func PeekRefreshTokenUIDContext(parent context.Context, refreshToken string) (in
 	if err != nil {
 		return 0, err
 	}
-	uid, _, err := parseTokenValue(raw)
-	if err != nil || uid < 1 {
-		return 0, ErrRefreshTokenInvalid
+	// 登录服会先按此 UID 判断封禁，旧版本不可抢先返回封禁状态，仍应按无效凭证处理。
+	uid, _, _, err := verifiedToken(ctx, raw, ErrRefreshTokenInvalid)
+	if err != nil {
+		return 0, err
 	}
 	return uid, nil
 }
 
+// 消费和写入重放标记必须原子完成。标记保留原版本，使改密后的重放也按无效令牌处理。
+var consumeRefreshToken = redis.NewScript(`
+if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call("SET", KEYS[2], ARGV[1], "PX", ARGV[2])
+redis.call("DEL", KEYS[1])
+return 1
+`)
+
+// refreshUseError 区分过期、主动吊销与已消费的刷新令牌，兼容旧版的纯标记。
+func refreshUseError(ctx context.Context, token string) error {
+	raw, err := rdb.Get(ctx, refreshUsedKey(token)).Result()
+	if err == redis.Nil {
+		return ErrRefreshTokenInvalid
+	}
+	if err != nil {
+		return err
+	}
+	if raw != "1" {
+		if _, _, _, err := verifiedToken(ctx, raw, ErrRefreshTokenInvalid); err != nil {
+			return err
+		}
+	}
+	return ErrRefreshTokenReplay
+}
+
+// RotateTokenPairByRefreshTokenContext 先核验版本再消费，账号库故障时仍可用原令牌重试。
 func RotateTokenPairByRefreshTokenContext(parent context.Context, refreshToken string) (accessToken string, accessExpireAt int64, newRefreshToken string, refreshExpireAt int64, deviceID string, err error) {
 	if err = Init(); err != nil {
 		return "", 0, "", 0, "", err
@@ -135,25 +202,29 @@ func RotateTokenPairByRefreshTokenContext(parent context.Context, refreshToken s
 
 	ctx, cancel := opContext(parent)
 	defer cancel()
-	raw, err := rdb.GetDel(ctx, refreshTokenKey(refreshToken)).Result()
+	raw, err := rdb.Get(ctx, refreshTokenKey(refreshToken)).Result()
 	if err == redis.Nil {
-		if used, usedErr := rdb.Exists(ctx, refreshUsedKey(refreshToken)).Result(); usedErr == nil && used > 0 {
-			return "", 0, "", 0, "", ErrRefreshTokenReplay
-		}
-		return "", 0, "", 0, "", ErrRefreshTokenInvalid
+		return "", 0, "", 0, "", refreshUseError(ctx, refreshToken)
 	}
 	if err != nil {
 		return "", 0, "", 0, "", err
 	}
-	_ = rdb.Set(ctx, refreshUsedKey(refreshToken), "1", RefreshTTL()).Err()
-
-	uid, deviceID, err := parseTokenValue(raw)
-	if err != nil || uid < 1 {
-		return "", 0, "", 0, "", fmt.Errorf("refresh token uid invalid")
+	uid, deviceID, version, err := verifiedToken(ctx, raw, ErrRefreshTokenInvalid)
+	if err != nil {
+		return "", 0, "", 0, "", err
+	}
+	keys := []string{refreshTokenKey(refreshToken), refreshUsedKey(refreshToken)}
+	consumed, err := consumeRefreshToken.Run(ctx, rdb, keys, raw, RefreshTTL().Milliseconds()).Int()
+	if err != nil {
+		return "", 0, "", 0, "", err
+	}
+	if consumed != 1 {
+		return "", 0, "", 0, "", refreshUseError(ctx, refreshToken)
 	}
 	indexRemoveMembers(ctx, uid, refreshIndexMember(refreshToken))
 
-	accessToken, accessExpireAt, newRefreshToken, refreshExpireAt, err = issueTokenPairWithUID(ctx, uid, deviceID)
+	// 沿用原令牌版本，不能把已校验的旧凭证升级为此刻库内的新版本。
+	accessToken, accessExpireAt, newRefreshToken, refreshExpireAt, err = issueTokenPairAtVersion(ctx, uid, deviceID, version)
 	if err != nil {
 		return "", 0, "", 0, "", err
 	}
@@ -164,7 +235,8 @@ func RotateTokenPairByRefreshToken(refreshToken string) (accessToken string, acc
 	return RotateTokenPairByRefreshTokenContext(context.Background(), refreshToken)
 }
 
-func issueTokenPairWithUID(ctx context.Context, uid int64, deviceID string) (accessToken string, accessExpireAt int64, refreshToken string, refreshExpireAt int64, err error) {
+// issueTokenPairAtVersion 将同一个已验证版本写入访问和刷新令牌。
+func issueTokenPairAtVersion(ctx context.Context, uid int64, deviceID string, version int64) (accessToken string, accessExpireAt int64, refreshToken string, refreshExpireAt int64, err error) {
 	accessToken, err = newToken()
 	if err != nil {
 		return "", 0, "", 0, err
@@ -175,7 +247,7 @@ func issueTokenPairWithUID(ctx context.Context, uid int64, deviceID string) (acc
 	}
 	accessExpireAt = gtime.Now().Add(AccessTTL()).Unix()
 	refreshExpireAt = gtime.Now().Add(RefreshTTL()).Unix()
-	tokenValue := buildTokenValue(uid, deviceID)
+	tokenValue := fmt.Sprintf("v2|%d|%s|%d", uid, deviceID, version)
 	if err := rdb.Set(ctx, accessTokenKey(accessToken), tokenValue, AccessTTL()).Err(); err != nil {
 		return "", 0, "", 0, err
 	}
@@ -190,24 +262,28 @@ func issueTokenPairWithUID(ctx context.Context, uid int64, deviceID string) (acc
 	return accessToken, accessExpireAt, refreshToken, refreshExpireAt, nil
 }
 
-func buildTokenValue(uid int64, deviceID string) string {
-	return strconv.FormatInt(uid, 10) + "|" + strings.TrimSpace(deviceID)
-}
-
-func parseTokenValue(raw string) (int64, string, error) {
-	parts := strings.SplitN(raw, "|", 2)
-	if len(parts) != 2 {
-		return 0, "", fmt.Errorf("token value invalid")
+// parseTokenValue 旧格式默认版本零。设备编号允许含分隔符，版本仅从 v2 值的末段读取。
+func parseTokenValue(raw string) (int64, string, int64, error) {
+	body, v2 := strings.CutPrefix(raw, "v2|")
+	id, device, ok := strings.Cut(body, "|")
+	uid, err := strconv.ParseInt(id, 10, 64)
+	if !ok || err != nil || uid < 1 {
+		return 0, "", 0, ErrAccessTokenInvalid
 	}
-	uid, err := strconv.ParseInt(parts[0], 10, 64)
-	if err != nil || uid < 1 {
-		return 0, "", fmt.Errorf("token uid invalid")
+	var version int64
+	if v2 {
+		pos := strings.LastIndexByte(device, '|')
+		if pos < 1 {
+			return 0, "", 0, ErrAccessTokenInvalid
+		}
+		version, err = strconv.ParseInt(device[pos+1:], 10, 64)
+		device = device[:pos]
 	}
-	deviceID := strings.TrimSpace(parts[1])
-	if deviceID == "" {
-		return 0, "", fmt.Errorf("token device empty")
+	device = strings.TrimSpace(device)
+	if err != nil || version < 0 || device == "" {
+		return 0, "", 0, ErrAccessTokenInvalid
 	}
-	return uid, deviceID, nil
+	return uid, device, version, nil
 }
 
 func RevokeTokensContext(parent context.Context, accessToken, refreshToken string) error {
@@ -253,7 +329,7 @@ func peekUIDAt(ctx context.Context, key string) int64 {
 	if err != nil {
 		return 0
 	}
-	uid, _, err := parseTokenValue(raw)
+	uid, _, _, err := parseTokenValue(raw)
 	if err != nil {
 		return 0
 	}

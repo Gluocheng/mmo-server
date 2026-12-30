@@ -211,3 +211,33 @@ func crashAt(t *testing.T, s *sandbox, cli string, afterClean bool) *database {
 	// 将现场交给同一次隔离作业的节点验收，不允许复用外部或上次作业的数据库。
 	return d
 }
+
+// crashBeforeGMHistory 保留 V1 中断样本，另在 V2 已清除 dirty、追加历史前中断真实 CLI。
+// 节点先校验目标版本，只有当前版本的现场才能验证缺历史时的拒启原因。
+func crashBeforeGMHistory(t *testing.T, s *sandbox, cli string) *database {
+	t.Helper()
+	d := s.newDB(t, "player")
+	d.applyVersion(t, 1)
+	r := newRun(t, d, cli, true)
+	r.check(t, 0, false, "baseline", "-version=1")
+	checkMetadata(t, d, 1, "baseline")
+	var previous int
+	must(t, d.admin.QueryRow("SELECT @@GLOBAL.lock_wait_timeout").Scan(&previous))
+	execSQL(t, d.admin, "SET GLOBAL lock_wait_timeout=6")
+	defer execSQL(t, d.admin, fmt.Sprintf("SET GLOBAL lock_wait_timeout=%d", previous))
+	release := holdTables(t, d, "LOCK TABLES mmo_schema_history READ")
+	done, interrupt := startWriter(t, r)
+	id := waitForGate(t, d, "mmo_schema_history", done)
+	count(t, d.DB, "SELECT version FROM schema_migrations WHERE dirty=0", 2)
+	interrupt()
+	waitClosed(t, d, id)
+	release()
+	count(t, d.DB, "SELECT version FROM schema_migrations WHERE dirty=0", 2)
+	count(t, d.DB, "SELECT COUNT(*) FROM mmo_schema_history", 1)
+	count(t, d.DB, "SELECT version FROM mmo_schema_history", 1)
+	checkGMSeeds(t, d)
+	reason := diagnostic{"history_missing", "mmo_schema_history"}
+	r.reject(t, 3, reason, "verify", "-against=current")
+	r.reject(t, 3, reason, "up")
+	return d
+}

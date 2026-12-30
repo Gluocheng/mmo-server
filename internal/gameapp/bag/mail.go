@@ -117,11 +117,21 @@ func (p *actorBag) publish(g *bagGrant) {
 
 // resolvePending 核对失败时保留原内存和副本，禁止旧脏槽覆盖可能已经提交的奖励。
 func (p *actorBag) resolvePending() error {
+	return p.resolvePendingContext(context.Background())
+}
+
+// resolvePendingContext GM 调用需把剩余时间传给锁定读，避免等待上笔事务超过调用方时限。
+func (p *actorBag) resolvePendingContext(ctx context.Context) error {
+	if p.gmPending != nil {
+		if err := p.resolveGMPending(ctx); err != nil {
+			return err
+		}
+	}
 	g := p.pending
 	if g == nil {
 		return nil
 	}
-	ok, err := persistence.BagGrantCommitted(context.Background(), g.playerID, g.mailID, g.businessID, g.diffs)
+	ok, err := persistence.BagGrantCommitted(ctx, g.playerID, g.mailID, g.businessID, g.diffs)
 	if err != nil {
 		clog.Warnf("bag grant check player_id=%d mail_id=%d err=%v", g.playerID, g.mailID, err)
 		return err

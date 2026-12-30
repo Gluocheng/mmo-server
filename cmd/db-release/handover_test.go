@@ -34,7 +34,8 @@ func TestHandover(t *testing.T) {
 		t.Fatal(err)
 	}
 	book.Current, book.Previous, book.Active = "P", "Q", "A"
-	book.Runs["A"] = &checkpoint{Fingerprint: hash([]byte("a")), Evidence: hash([]byte("backup")), Ready: true, Stage: "ready", Target: targetHash(old), Player: 1, Config: 1}
+	book.Runs["A"] = &checkpoint{Fingerprint: hash([]byte("a")), Evidence: hash([]byte("backup")), Ready: true, Stage: "ready",
+		Target: targetHash(old), Player: old.Player.Version, Config: old.Config.Version}
 	if err = book.save(); err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +44,8 @@ func TestHandover(t *testing.T) {
 		t.Fatal(err)
 	}
 	fp, sha := hash([]byte("b")), hash([]byte("release"))
-	j := job{options: options{action: "begin", mode: "rollback", image: hash(nil), handover: filepath.Join(dir, "approval.json")}, report: &report{Player: 1, Config: 1}, book: book, r: r}
+	j := job{options: options{action: "begin", mode: "rollback", image: hash(nil), handover: filepath.Join(dir, "approval.json")},
+		report: &report{Player: r.Player.Version, Config: r.Config.Version}, book: book, r: r}
 	a := handover{From: "A", To: "B", Fingerprint: book.Runs["A"].Fingerprint, Release: sha, Image: j.image, Approved: true, Stopped: true, Evidence: "checkpoint", Env: r.Env}
 	for _, kind := range []string{"approval", "stop", "evidence", "id", "from", "fingerprint", "env", "release", "image", "binding", "not_ready", "import", "verify", "ok"} {
 		v := a

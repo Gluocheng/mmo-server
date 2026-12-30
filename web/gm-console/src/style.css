@@ -4,3 +4,11 @@ body,
   margin: 0;
   height: 100%;
 }
+
+/* 窄屏长编号与确认文案允许折行，表格保留自己的横向滚动。 */
+.n-card, .n-descriptions, .n-dialog { overflow-wrap: anywhere; }
+.n-dialog { max-width: 94vw; max-height: 92vh; overflow-y: auto; }
+.n-layout-content .n-card { min-width: 0; }
+@media (max-width: 760px) {
+  .n-layout-content .n-card { --n-padding-left: 12px !important; }
+}

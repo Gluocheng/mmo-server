@@ -37,10 +37,9 @@ func (h *mailLab) sessionFault(t *testing.T) {
 		tokenUser.token, bearerUser.bearer = true, true
 		for _, u := range []mailUser{h.admin, tokenUser, bearerUser} {
 			for _, path := range []string{"auth/me", "ops/logs", "mail/context", "mail/job?jobId=1", "mail/send", "mail/send-all", "mail/resume"} {
-				code := 40001
+				code := 40090
 				var b mailInput
 				if op, ok := strings.CutPrefix(path, "mail/"); ok {
-					code = 40076
 					if op == "send" || op == "send-all" || op == "resume" {
 						b = h.body(op)
 					}

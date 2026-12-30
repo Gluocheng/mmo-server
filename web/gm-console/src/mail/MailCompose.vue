@@ -1,6 +1,6 @@
 <template>
   <n-space vertical size="large">
-    <n-radio-group v-if="context.role === 'admin'" :value="form.all" @update:value="switchScope">
+    <n-radio-group v-if="canMail(context, 'send-all') && canMail(context, 'send')" :value="form.all" @update:value="switchScope">
       <n-radio-button :value="false">单角色</n-radio-button>
       <n-radio-button :value="true">全服</n-radio-button>
     </n-radio-group>
@@ -44,12 +44,12 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
 import { bagTypeName } from '../catalog.js'
-import { check, sendBody } from './model.js'
+import { canMail, check, sendBody } from './model.js'
 import { fetchPlayer } from './service.js'
 
 const props = defineProps({ context: Object, catalog: Array, locked: Boolean })
 const emit = defineEmits(['preview'])
-const form = reactive({ all: false, playerId: '', sender: '系统', days: '30', title: '', content: '', items: [] })
+const form = reactive({ all: !canMail(props.context, 'send'), playerId: '', sender: '系统', days: '30', title: '', content: '', items: [] })
 const error = ref('')
 const checking = ref(false)
 const player = ref(null)
@@ -66,6 +66,7 @@ function addItem() {
 
 // 主动切换范围时清空角色，不允许沿用单发的核对结果。
 function switchScope(all) {
+  if (!canMail(props.context, all ? 'send-all' : 'send')) return
   form.playerId = ''
   form.all = all
   error.value = ''
@@ -81,7 +82,7 @@ watch(() => form.playerId, () => {
 
 // 核对角色归属和未删除状态，过期响应不能覆盖当前输入。
 async function verify() {
-  if (checking.value || form.all) return
+  if (checking.value || form.all || props.locked || !canMail(props.context, 'send')) return
   form.playerId = form.playerId.trim()
   const seq = ++sequence
   checking.value = true
@@ -99,6 +100,7 @@ async function verify() {
 
 // 把已验证的静态副本交给确认框，之后不再从输入框拼装请求。
 function preview() {
+  if (props.locked || checking.value) return
   error.value = ''
   try {
     check(form.all || player.value?.playerId === form.playerId, '请先核对收件角色')

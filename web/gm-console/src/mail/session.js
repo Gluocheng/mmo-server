@@ -6,17 +6,17 @@ export const MAIL_RESET = 'gm-mail-reset'
 export const MAX_AGE = 15 * 60 * 1000
 let timer
 
-// 只保留一个未决操作，原单号、账号和目标都必须一致才允许使用。
+// 只校验原单结构，旧缓存不能授予操作权限。复核、重试和写入必须另查实时授权。
 export function validOrder(order) {
   const { body, context, op } = order
   if (!body || !context || typeof body.requestId !== 'string' ||
     !body.requestId.startsWith(context.targetId + ':') ||
     !/^[a-f0-9]{64}:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(body.requestId)) return false
-  if (op === 'resume') return context.role === 'admin' && isId(body.jobId) && isId(body.pauseVersion) &&
+  if (op === 'resume') return isId(body.jobId) && isId(body.pauseVersion) &&
     order.job?.jobId === body.jobId && order.job.pauseVersion === body.pauseVersion && isId(order.job.mailId) &&
     typeof body.reason === 'string' && !!body.reason.trim()
   if (!Array.isArray(body.items) || typeof body.title !== 'string' || typeof body.content !== 'string') return false
-  return op === 'send' ? isId(body.playerId) : op === 'send-all' && context.role === 'admin' && !('playerId' in body)
+  return op === 'send' ? isId(body.playerId) : op === 'send-all' && !('playerId' in body)
 }
 
 // 清理仅影响邮件缓存，不碰其他模块的数据。

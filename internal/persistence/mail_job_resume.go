@@ -112,7 +112,7 @@ func resumeGMMailJob(r *pb.GmMailResumeRequest, a *gmmail.Access) (*pb.GmMailJob
 		return tx.Create(&receipt).Error
 	})
 	if err != nil {
-		if errors.Is(err, errMailAccess) || errors.Is(err, errMailTarget) || errors.Is(err, errMailUnverified) {
+		if errors.Is(err, errMailAccess) || errors.Is(err, errMailTarget) || errors.Is(err, errMailUnverified) || IsGMOpsUnverified(err) {
 			return nil, mailAccessCode(err)
 		}
 		// 提交回执可能丢失。丢弃本地快照，从主库新事务锁读已提交凭证。

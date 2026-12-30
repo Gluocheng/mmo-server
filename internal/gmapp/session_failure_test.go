@@ -77,12 +77,8 @@ func TestGMSessionOutage(t *testing.T) {
 	for _, header := range []string{"", "token", "bearer", "both"} {
 		for _, path := range []string{"/gm/auth/me", "/gm/users", "/gm/ops/logs", "/protected", "/gm/mail/context", "/gm/mail/job?jobId=1", "/gm/mail/send-all"} {
 			got := ask(path, header, 503)
-			if strings.HasPrefix(path, "/gm/mail/") {
-				if got.Code != code.MailFailed || got.Message != "mail result unconfirmed" {
-					t.Errorf("%s 邮件故障响应错误", path)
-				}
-			} else if got.Code != code.LoginFail || got.Message != "session unavailable" {
-				t.Errorf("%s 通用故障响应错误", path)
+			if got.Code != code.GmSessionUnavailable || got.Message != "session unavailable" {
+				t.Errorf("%s 会话故障响应错误", path)
 			}
 		}
 	}
@@ -103,7 +99,8 @@ func TestGMSessionOutage(t *testing.T) {
 		}
 	}
 	ask("/gm/mail/job?jobId=1", "bearer", 403)
-	ask("/gm/ops/logs", "token", 200)
+	// 会话有效时混带令牌必须拒绝（严格凭据规则）。
+	ask("/gm/ops/logs", "token", 403)
 
 	// 键仍存在但缺少有效账号信息时，也不能采信其他凭据或通知客户端清理未决单。
 	if err := persistence.PutGMSession("alice", persistence.GMSession{}, time.Minute); err != nil {

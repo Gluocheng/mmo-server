@@ -1,26 +1,21 @@
 <template>
   <n-card title="查账号">
     <n-space vertical>
-      <n-radio-group v-model:value="mode">
-        <n-radio value="nickname">nickname</n-radio>
-        <n-radio value="uid">uid</n-radio>
-      </n-radio-group>
-      <n-input
-        v-if="mode === 'nickname'"
-        v-model:value="nickname"
-        placeholder="nickname"
-        @keyup.enter="query"
-      />
-      <n-input v-else v-model:value="uid" placeholder="uid" @keyup.enter="query" />
-      <n-button type="primary" :loading="busy" @click="query">查询</n-button>
-      <n-input v-model:value="reason" placeholder="封号 / 禁言原因（可选）" />
-      <n-input v-model:value="duration" placeholder="时长秒，空或 0=永久" />
+      <template v-if="can('gm.account.read')">
+        <n-radio-group v-model:value="mode" :disabled="reading || busy">
+          <n-radio value="nickname">昵称</n-radio>
+          <n-radio value="uid">UID</n-radio>
+        </n-radio-group>
+        <n-input v-model:value="condition" :disabled="reading || busy" :placeholder="mode" @keyup.enter="query" />
+        <n-button type="primary" :loading="reading" :disabled="busy" @click="query">查询</n-button>
+      </template>
+      <n-input v-else v-model:value="condition" placeholder="目标账号 UID" />
+      <n-input v-if="can('gm.account.ban') || can('gm.account.mute')" v-model:value="duration" placeholder="时长秒，空或 0 表示永久" />
       <n-space>
-        <n-button type="error" :disabled="!accountUid" :loading="busy" @click="onBan">封号</n-button>
-        <n-button :disabled="!accountUid" :loading="busy" @click="onUnban">解封</n-button>
-        <n-button type="warning" :disabled="!accountUid" :loading="busy" @click="onMute">禁言</n-button>
-        <n-button :disabled="!accountUid" :loading="busy" @click="onUnmute">解禁</n-button>
+        <n-button v-for="op in actions" :key="op.key" :type="op.type" :disabled="!target || reading"
+          :loading="busy" @click="update(op)">{{ op.title }}</n-button>
       </n-space>
+      <n-alert v-if="ok" type="success">{{ ok }}</n-alert>
       <n-alert v-if="error" type="error">{{ error }}</n-alert>
       <n-descriptions v-if="last" bordered :column="2" size="small" label-placement="left">
         <n-descriptions-item label="UID">{{ last.uid }}</n-descriptions-item>
@@ -46,174 +41,65 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
-import { useDialog } from 'naive-ui'
-import { apiGet, apiPost, formatUnix } from '../api.js'
+import { computed, ref, watch } from 'vue'
+import { apiGet, formatUnix } from '../api.js'
+import { can } from '../auth.js'
+import { useConfirmedWrite } from '../ops/confirmWrite.js'
+import { exactId, intField } from '../ops/writeModel.js'
 
-const dialog = useDialog()
+const { busy, error, ok, confirmWrite } = useConfirmedWrite()
 const mode = ref('nickname')
-const nickname = ref('')
-const uid = ref('')
-const reason = ref('')
+const condition = ref('')
 const duration = ref('')
-const busy = ref(false)
-const error = ref('')
+const reading = ref(false)
 const last = ref(null)
+const target = computed(() => can('gm.account.read') ? last.value?.uid : condition.value.trim())
+const actions = computed(() => [
+  { key: 'ban', title: '封号', type: 'error', timed: true, effect: '将踢下在线连接并吊销令牌。' },
+  { key: 'unban', title: '解封' },
+  { key: 'mute', title: '禁言', type: 'warning', timed: true, effect: '目标玩家将不能发言。' },
+  { key: 'unmute', title: '解禁' },
+].filter(op => can('gm.account.' + op.key)))
 
-const accountUid = computed(() => (last.value && last.value.uid ? last.value.uid : 0))
+// 查询条件变化后不能继续对上一次查询到的账号执行操作。
+watch([mode, condition], () => { last.value = null }, { flush: 'sync' })
 
 function formatLimit(active, until) {
-  if (!active) {
-    return '—'
-  }
-  const n = Number(until) || 0
-  if (n <= 0) {
-    return '永久'
-  }
-  return formatUnix(n) || '—'
+  if (!active) return '—'
+  return Number(until) > 0 ? formatUnix(until) : '永久'
 }
 
-function parseDuration() {
-  const raw = duration.value.trim()
-  if (!raw) {
-    return 0
-  }
-  const n = Number(raw)
-  if (!Number.isFinite(n) || n < 0) {
-    return null
-  }
-  return Math.floor(n)
-}
-
+// 校验查询结果的精确编号，防止对舍入后的目标发起写入。
 async function query() {
-  error.value = ''
+  if (reading.value || busy.value || !can('gm.account.read')) return
+  error.value = ok.value = ''
   last.value = null
-  if ((mode.value === 'nickname' && !nickname.value.trim()) || (mode.value === 'uid' && !uid.value.trim())) {
-    error.value = '请填写查询条件'
-    return
-  }
-  const qs =
-    mode.value === 'nickname'
-      ? `nickname=${encodeURIComponent(nickname.value.trim())}`
-      : `uid=${encodeURIComponent(uid.value.trim())}`
-  busy.value = true
+  reading.value = true
   try {
-    const data = await apiGet(`/gm/account?${qs}`)
-    if (data.code && data.code !== 0) {
-      error.value = data.message || `业务码 ${data.code}`
-      return
-    }
+    const value = condition.value.trim()
+    if (!value) throw new Error('请填写查询条件')
+    if (mode.value === 'uid') exactId(value)
+    const data = await apiGet(`/gm/account?${mode.value}=${encodeURIComponent(value)}`)
+    if (data._http !== 200 || data.code !== 0) throw new Error('账号查询失败，请核对条件或权限')
+    if (exactId(data.uid) !== data.uid || (mode.value === 'uid' && data.uid !== value)) throw new Error('账号不匹配')
     last.value = data
-  } catch (e) {
-    error.value = e.message || '请求失败'
-  } finally {
-    busy.value = false
-  }
+  } catch (e) { error.value = e.message }
+  finally { reading.value = false }
 }
 
-function onBan() {
-  const id = accountUid.value
-  const sec = parseDuration()
-  if (sec === null) {
-    error.value = '时长须为 ≥0 的秒数'
-    return
-  }
-  const label = sec > 0 ? `${sec} 秒` : '永久'
-  dialog.warning({
-    title: '确认封号',
-    content: `${label}封禁 uid=${id}？在线连接会被踢下线，token 会吊销。`,
-    positiveText: '确认',
-    negativeText: '取消',
-    onPositiveClick: () => doBan(true, id, sec),
-  })
-}
-
-function onUnban() {
-  const id = accountUid.value
-  dialog.warning({
-    title: '确认解封',
-    content: `解除 uid=${id} 的封禁？`,
-    positiveText: '确认',
-    negativeText: '取消',
-    onPositiveClick: () => doBan(false, id, 0),
-  })
-}
-
-function onMute() {
-  const id = accountUid.value
-  const sec = parseDuration()
-  if (sec === null) {
-    error.value = '时长须为 ≥0 的秒数'
-    return
-  }
-  const label = sec > 0 ? `${sec} 秒` : '永久'
-  dialog.warning({
-    title: '确认禁言',
-    content: `${label}禁言 uid=${id}？玩家仍可在场景内，但不能发聊天。`,
-    positiveText: '确认',
-    negativeText: '取消',
-    onPositiveClick: () => doMute(true, id, sec),
-  })
-}
-
-function onUnmute() {
-  const id = accountUid.value
-  dialog.warning({
-    title: '确认解禁',
-    content: `解除 uid=${id} 的禁言？`,
-    positiveText: '确认',
-    negativeText: '取消',
-    onPositiveClick: () => doMute(false, id, 0),
-  })
-}
-
-async function doBan(ban, id, sec) {
-  error.value = ''
-  busy.value = true
+// 只写入已核对的 UID，解除操作无需时长。成功后使旧状态失效。
+function update(op) {
   try {
-    const path = ban ? '/gm/account/ban' : '/gm/account/unban'
-    const body = { uid: id }
-    if (ban) {
-      body.durationSeconds = sec
-      if (reason.value.trim()) {
-        body.reason = reason.value.trim()
-      }
+    const body = { uid: exactId(target.value) }
+    let detail = `账号 UID ${body.uid} ${last.value?.nickname || ''}`
+    if (op.timed) {
+      body.durationSeconds = intField(duration.value.trim() || '0', '时长', 0, Number.MAX_SAFE_INTEGER)
+      detail += `\n${body.durationSeconds ? body.durationSeconds + ' 秒' : '永久'}。${op.effect}`
     }
-    const data = await apiPost(path, body)
-    if (data.code && data.code !== 0) {
-      error.value = data.message || `业务码 ${data.code}`
-    } else {
-      await query()
-    }
-  } catch (e) {
-    error.value = e.message || '请求失败'
-  } finally {
-    busy.value = false
-  }
-}
-
-async function doMute(mute, id, sec) {
-  error.value = ''
-  busy.value = true
-  try {
-    const path = mute ? '/gm/account/mute' : '/gm/account/unmute'
-    const body = { uid: id }
-    if (mute) {
-      body.durationSeconds = sec
-      if (reason.value.trim()) {
-        body.reason = reason.value.trim()
-      }
-    }
-    const data = await apiPost(path, body)
-    if (data.code && data.code !== 0) {
-      error.value = data.message || `业务码 ${data.code}`
-    } else {
-      await query()
-    }
-  } catch (e) {
-    error.value = e.message || '请求失败'
-  } finally {
-    busy.value = false
-  }
+    confirmWrite({
+      title: op.title, permission: 'gm.account.' + op.key, path: '/gm/account/' + op.key, body, detail,
+      success: () => { last.value = null },
+    })
+  } catch (e) { error.value = e.message }
 }
 </script>

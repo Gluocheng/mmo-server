@@ -35,8 +35,8 @@ func fileSum(t *testing.T, path string) string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
-// buildRelease 用临时 Go overlay 向打包资源添加测试专用 V2，正式执行器、迁移库与 V1 字节保持不变。
-// 第二版仅改变表注释，便于独立按表名确认升级和恢复结果，且不会改变业务读写语义。
+// buildRelease 在两库各自的正式版本之后追加测试专用版本，避免覆盖真实迁移。
+// 仅改变表注释，便于独立按表名确认升级和恢复结果，且不会改变业务读写语义。
 func (l *runtimeLab) buildRelease(t *testing.T, label string, roles ...string) *releaseBuild {
 	t.Helper()
 	target := map[string]manifest{}
@@ -45,9 +45,10 @@ func (l *runtimeLab) buildRelease(t *testing.T, label string, roles ...string) *
 	root, e := filepath.Abs(baseDir)
 	must(t, e)
 	for _, role := range roles {
-		m, _ := readManifest(t, role)
+		m, _ := readVersion(t, role, latestVersion(role))
+		m.Version++
 		table := map[string]string{"player": "accounts", "config": "cfg_item"}[role]
-		name := "000002_release_probe.up.sql"
+		name := fmt.Sprintf("%06d_release_probe.up.sql", m.Version)
 		comment := "release_probe_" + role
 		sql := []byte("ALTER TABLE `" + table + "` COMMENT='" + comment + "';\n")
 		ddl := m.Tables[table]
@@ -64,8 +65,8 @@ func (l *runtimeLab) buildRelease(t *testing.T, label string, roles ...string) *
 		path := filepath.Join(temp, role+".sql")
 		must(t, os.WriteFile(path, sql, 0600))
 		overlay[filepath.Join(root, role, name)] = path
-		overlay[filepath.Join(root, "manifest", role, "000002.json")] = saveJSON(t, temp, role+".json", map[string]any{
-			"mysql": "8.0.46", "collation": collation, "version": 2, "role": role, "tables": m.Tables, "schema_sha256": m.SchemaHash, "sql_sha256": m.SQLHash})
+		overlay[filepath.Join(root, "manifest", role, fmt.Sprintf("%06d.json", m.Version))] = saveJSON(t, temp, role+".json", map[string]any{
+			"mysql": "8.0.46", "collation": collation, "version": m.Version, "role": role, "tables": m.Tables, "schema_sha256": m.SchemaHash, "sql_sha256": m.SQLHash})
 	}
 	build := *l
 	build.dir = temp
@@ -138,7 +139,7 @@ func (p *releasePair) plan(t *testing.T, b *releaseBuild, imp, previous *importJ
 		binding := doc[role].(map[string]any)
 		binding["database"] = d.name
 		if m, ok := b.target[role]; ok {
-			binding["version"] = 2
+			binding["version"] = m.Version
 			binding["sql_sha256"] = m.SQLHash
 			binding["schema_sha256"] = m.SchemaHash
 		}

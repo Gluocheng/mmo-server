@@ -22,10 +22,12 @@ func TestRelease(t *testing.T) {
 		func(x *Release) { x.Config = x.Player },
 		func(x *Release) { x.Config.Database = x.Player.Database },
 		func(x *Release) { x.Player.ServerUUID = "invalid" },
-		func(x *Release) { x.Player.Version = 2 },
+		// 相对样例各自的当前版本构造错版，避免正常升版后负例变成有效发布单。
+		func(x *Release) { x.Player.Version++ },
+		func(x *Release) { x.Config.Version++ },
 		func(x *Release) { x.Player.SQLSHA256 = strings.Repeat("0", 64) },
 		func(x *Release) { x.Config.SchemaSHA256 = "" },
-		func(x *Release) { x.Content.After.Version = 2 },
+		func(x *Release) { x.Content.After.Version++ },
 		func(x *Release) { x.Content.Import = true },
 	} {
 		x := r

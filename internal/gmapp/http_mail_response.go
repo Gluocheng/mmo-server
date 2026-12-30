@@ -18,6 +18,8 @@ func writeMailFailure(w http.ResponseWriter, c int32, local bool) {
 	status := http.StatusOK
 	message := "mail operation rejected"
 	switch c {
+	case code.GmSessionUnavailable:
+		status, message = http.StatusServiceUnavailable, "session unavailable"
 	case code.GmUnauthorized:
 		status = http.StatusUnauthorized
 	case code.GmForbidden:

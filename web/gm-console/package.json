@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --test src/mail/*.test.js",
+    "test": "node --test src/mail/*.test.js src/ops/*.test.js",
     "build": "vite build",
     "preview": "vite preview"
   },

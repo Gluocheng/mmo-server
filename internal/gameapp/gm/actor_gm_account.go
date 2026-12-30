@@ -7,7 +7,6 @@ import (
 	clog "github.com/cherry-game/cherry/logger"
 	"github.com/cherry-game/cherry/net/parser/pomelo"
 	"github.com/example/mmo-server/internal/code"
-	"github.com/example/mmo-server/internal/gameapp/world"
 	"github.com/example/mmo-server/internal/persistence"
 	"github.com/example/mmo-server/internal/protocol"
 )
@@ -23,6 +22,8 @@ func (p *actorGMAccount) OnInit() {
 	p.Remote().Register("unban", p.unbanCluster)
 	p.Remote().Register("mute", p.muteCluster)
 	p.Remote().Register("unmute", p.unmuteCluster)
+	p.Remote().Register("passwordReset", p.passwordResetCluster)
+	p.Remote().Register("passwordRevoke", p.passwordRevokeCluster)
 }
 
 // queryCluster 按 uid 或 nickname 二选一查账号。
@@ -91,8 +92,8 @@ func (p *actorGMAccount) banCluster(req *protocol.GmBanRequest) (*protocol.GmBan
 		clog.Warnf("gm ban revoke tokens uid=%d err=%v", view.Uid, err)
 		tokensRevoked = false
 	}
-	_, inRoom := world.AgentPath(view.Uid)
-	kickUIDOnGates(p, view.Uid)
+	// 封禁已提交，踢线结果单独按网关回执报告，不用是否进场推断。
+	kicked, kickErr := kickUIDOnGates(p, view.Uid)
 	after, _, _ := persistence.GetAccountByUID(view.Uid)
 	until := int64(0)
 	if after != nil {
@@ -106,7 +107,7 @@ func (p *actorGMAccount) banCluster(req *protocol.GmBanRequest) (*protocol.GmBan
 	return &protocol.GmBanResponse{
 		Uid:           view.Uid,
 		Banned:        true,
-		Kicked:        inRoom,
+		Kicked:        kicked && kickErr == nil,
 		BannedUntil:   until,
 		TokensRevoked: tokensRevoked,
 	}, code.OK

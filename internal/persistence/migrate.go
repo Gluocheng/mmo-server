@@ -6,6 +6,7 @@ import (
 
 	"github.com/example/mmo-server/gameconfig/pkg/schema"
 	"github.com/example/mmo-server/internal/dbschema"
+	"github.com/example/mmo-server/internal/gmauth"
 	"github.com/example/mmo-server/internal/persistence/model"
 	"gorm.io/gorm"
 )
@@ -25,6 +26,12 @@ func playerModels() []any {
 		&model.MailClaimLog{}, &model.KillDelivery{},
 		&model.MailArchive{}, &model.MailArchiveCursor{}, &model.MailStorageSample{},
 		&model.PlayerEquipment{},
+		// GM 运营表随 000002 迁移一并创建，阶段 3-5 的接口直接复用模型。
+		&model.GMOpsPreview{}, &model.GMOpsReceipt{},
+		&model.GiftCodeBatch{}, &model.GiftCode{}, &model.GiftCodeItem{}, &model.GiftCodeRedemption{},
+		&model.OpsSwitch{},
+		// RBAC 角色与角色权限点表随 000002 创建；默认种子在开发自动迁移后补齐。
+		&model.GMRole{}, &model.GMRolePermission{},
 	}
 }
 
@@ -54,7 +61,10 @@ func autoMigrateModels(db *gorm.DB) error {
 	if err := downgradeInventorySlotUniqueIndex(db); err != nil {
 		return err
 	}
-	return migrateInventorySlots(db)
+	if err := migrateInventorySlots(db); err != nil {
+		return err
+	}
+	return db.Transaction(seedGMRBAC)
 }
 
 // backfillActiveNames 给已有的未删除角色补上 active_name。已删除的行保持空。
@@ -232,6 +242,36 @@ func downgradeInventorySlotUniqueIndex(db *gorm.DB) error {
 	}
 	if migrator.HasIndex(&model.InventoryItem{}, "idx_inventory_items_player_id_slot") {
 		_ = migrator.DropIndex(&model.InventoryItem{}, "idx_inventory_items_player_id_slot")
+	}
+	return nil
+}
+
+// seedGMRBAC 在开发自动迁移时补齐内置角色与权限行，与 000002 种子语义一致。
+// admin 权限由代码目录全量决定，不落权限行；operator 默认权限行只在缺失角色时写入，避免覆盖管理员调整。
+func seedGMRBAC(db *gorm.DB) error {
+	for _, row := range []model.GMRole{
+		{Code: gmauth.AdminRole, Name: "管理员", IsBuiltin: true, UpdatedBy: GMSystemOperator},
+		{Code: gmauth.OperatorRole, Name: "运营", IsBuiltin: true, UpdatedBy: GMSystemOperator},
+	} {
+		// 以唯一键约束协调并行启动。只为本事务首次创建的 operator 写入初始权限。
+		var n int64
+		if err := db.Model(&model.GMRole{}).Where("code = ?", row.Code).Count(&n).Error; err != nil {
+			return err
+		}
+		if n != 0 {
+			continue
+		}
+		if err := db.Create(&row).Error; err != nil {
+			if isUniqueViolation(err) {
+				continue
+			}
+			return err
+		}
+		if row.Code == gmauth.OperatorRole {
+			if err := replaceRolePermissionsTx(db, row.Code, gmauth.OperatorDefaultPermissions()); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

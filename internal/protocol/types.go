@@ -19,6 +19,9 @@ type (
 	MailTakeResult        = pb.MailTakeResult
 	MailBatchResponse     = pb.MailBatchResponse
 	MailDeleteResponse    = pb.MailDeleteResponse
+	GiftCodeRedeemRequest = pb.GiftCodeRedeemRequest
+	GiftCodeRedeemItem    = pb.GiftCodeRedeemItem
+	GiftCodeRedeemResponse = pb.GiftCodeRedeemResponse
 	StringKeyValue        = pb.StringKeyValue
 	CodeOnly              = pb.CodeOnly
 	EnterGameRequest      = pb.EnterGameRequest
@@ -85,6 +88,17 @@ type (
 	GmNoticePush          = pb.GmNoticePush
 	GmTimeSetRequest      = pb.GmTimeSetRequest
 	GmTimeGetResponse     = pb.GmTimeGetResponse
+	GmOpsAccess           = pb.GmOpsAccess
+	GmBagOpsRequest       = pb.GmBagOpsRequest
+	GmBagOpsResponse      = pb.GmBagOpsResponse
+	GmPlayerRenameRequest = pb.GmPlayerRenameRequest
+	GmPlayerRenameResponse = pb.GmPlayerRenameResponse
+	GmPlayerRestoreRequest = pb.GmPlayerRestoreRequest
+	GmPlayerRestoreResponse = pb.GmPlayerRestoreResponse
+	GmAccountPasswordResetRequest  = pb.GmAccountPasswordResetRequest
+	GmAccountPasswordResetResponse = pb.GmAccountPasswordResetResponse
+	GmAccountPasswordRevokeRequest = pb.GmAccountPasswordRevokeRequest
+	GmAccountPasswordRevokeResponse = pb.GmAccountPasswordRevokeResponse
 	CombatCastRequest     = pb.CombatCastRequest
 	CombatHit             = pb.CombatHit
 	CombatFrame           = pb.CombatFrame

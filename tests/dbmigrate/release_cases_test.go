@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// samplePair 用独立 CLI 使两库达到 (1,1)，保留旧奖励并构造受背包容量约束的物品。
+// samplePair 用独立 CLI 使两库达到正式目标，保留旧奖励并构造受背包容量约束的物品。
 func (l *runtimeLab) samplePair(t *testing.T) *releasePair {
 	t.Helper()
 	p := l.migrated(t, "player", true)
@@ -55,7 +55,7 @@ func (r *releaseRun) smoke(t *testing.T, svc *services, hasItems bool) {
 	t.Logf("真实 GM %.12s 冒烟，目录 %d 行", r.build.image, len(items))
 }
 
-// upgradePair 将受管旧库按临时 V2 前推。只对配置迁移身份撤销 DELETE，令其无法开始脏版本事务。
+// upgradePair 将受管旧库按临时新版本前推。只对配置迁移身份撤销 DELETE，令其无法开始脏版本事务。
 func (l *runtimeLab) upgradePair(t *testing.T, svc *services, both bool) {
 	roles := []string{"player"}
 	if both {
@@ -74,8 +74,8 @@ func (l *runtimeLab) upgradePair(t *testing.T, svc *services, both bool) {
 		start := pair.p.mark(t)
 		r.run(t, "apply", 5, "up_config", "database_error", "mysql", false)
 		compare(t, before, snapshotOf(t, pair.c, false, false))
-		count(t, pair.p.DB, "SELECT COUNT(*) FROM schema_migrations WHERE version=2 AND dirty=0", 1)
-		count(t, pair.c.DB, "SELECT COUNT(*) FROM schema_migrations WHERE version=1 AND dirty=0", 1)
+		count(t, pair.p.DB, "SELECT version FROM schema_migrations WHERE dirty=0", latestVersion("player")+1)
+		count(t, pair.c.DB, "SELECT version FROM schema_migrations WHERE dirty=0", latestVersion("config"))
 		count(t, pair.c.DB, "SELECT COUNT(*) FROM mmo_config_imports", 0)
 		var attempts int
 		must(t, pair.c.admin.QueryRow("SELECT COUNT(*) FROM mysql.general_log WHERE event_time>=? AND user_host LIKE ? AND argument='DELETE FROM `schema_migrations` LIMIT 1'", start, u.User+"[%").Scan(&attempts))

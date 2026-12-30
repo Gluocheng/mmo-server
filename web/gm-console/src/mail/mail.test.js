@@ -2,7 +2,7 @@ import { test, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { shallowRef } from 'vue'
 import {
-  claimItems, CONFIRM_ALL, isId, mailContext, mergeItems, readJob, readPage, sendBody, shouldPoll,
+  canMail, claimItems, CONFIRM_ALL, isId, mailContext, mergeItems, readJob, readPage, sendBody, shouldPoll,
 } from './model.js'
 import { fetchJob, fetchPage, fetchPlayer, postOrder, newOrder } from './service.js'
 import { clearOrder, installMailSession, loadOrder, MAIL_RESET, MAX_AGE, resetMailSession, storeOrder } from './session.js'
@@ -11,6 +11,7 @@ import { useOrders } from './orders.js'
 const id = '9007199254740993'
 const targetId = 'a'.repeat(64)
 const account = {
+  permissions: ['gm.me', 'gm.user.manage', 'gm.player.read', 'mail.context', 'mail.read', 'mail.send', 'mail.send_all', 'mail.resume'],
   userId: id, username: 'mock-admin', role: 'admin', environment: 'fixture',
   remoteSubject: 'fixture.remote.game.1', targetId, maxItems: 10,
 }
@@ -39,7 +40,7 @@ beforeEach(() => {
     },
   })
   calls = []
-  routes = { '/gm/mail/context': () => account }
+  routes = { '/gm/mail/context': () => account, '/gm/auth/me': () => account }
   globalThis.fetch = async (url, options) => {
     calls.push({ url, ...options })
     assert.ok(routes[url], '未配置请求桩 ' + url)
@@ -66,7 +67,7 @@ test('拒绝被舍入、非十进制和越界的编号，禁止用路由替代�
   assert.throws(() => mailContext({ ...account, targetId: '' }))
   assert.throws(() => mailContext({ ...account, userId: 1 }))
   assert.throws(() => mailContext({ ...account, maxItems: 0 }))
-  assert.throws(() => mailContext({ ...account, role: 'guest' }))
+  assert.throws(() => mailContext({ ...account, role: 'bad-role' }))
 })
 
 test('附件合并排序、目录降级、配置上限和正 int32 边界', () => {
@@ -83,7 +84,7 @@ test('附件合并排序、目录降级、配置上限和正 int32 边界', () =
   assert.throws(() => sendBody({ ...form, all: true }, account, []))
   assert.equal(sendBody({ ...form, title: '🎁'.repeat(64) }, account, []).title.length, 128)
   assert.throws(() => sendBody({ ...form, content: ' '.repeat(4) }, account, []))
-  assert.throws(() => newOrder({ ...account, role: 'operator' }, all))
+  assert.throws(() => newOrder({ ...account, role: 'operator', permissions: ['gm.me', 'mail.context', 'mail.send'] }, all))
 })
 
 test('查角需目标、未删除和唯一匹配，查任务禁止同路由换库', async () => {
@@ -133,7 +134,7 @@ test('全服须手输确认，双击只发一次，使用冻结参数、身份�
   draft.body.title = '已修改'
   manager.confirmation.value = '确认'
   await manager.submit()
-  assert.equal(calls.length, 1)
+  assert.deepEqual(calls.map(c => c.url), ['/gm/auth/me', '/gm/mail/context'])
   manager.confirmation.value = CONFIRM_ALL
   await Promise.all([manager.submit(), manager.submit()])
   const writes = calls.filter(c => c.method === 'POST')
@@ -306,4 +307,43 @@ test('恢复前版本变化取消，超时重试沿用原号、原版本和原�
   assert.equal(JSON.parse(writes[0].body).reason, resume.body.reason)
   assert.equal(manager.receipt.value.jobId, id)
   assert.deepEqual(refreshed, [id, id, id])
+})
+
+test('邮件自定义角色逐项授权，旧缓存权限不能复用，确认前撤权不发送', async () => {
+  const limited = { ...account, role: 'support', permissions: ['gm.me', 'mail.context', 'mail.send_all'] }
+  assert.doesNotThrow(() => mailContext(limited))
+  const order = newOrder(limited, all)
+  assert.equal(order.context.permissions, undefined)
+  assert.throws(() => newOrder(limited, single))
+  assert.throws(() => newOrder(limited, resume))
+  await assert.rejects(postOrder(order, { ...limited, permissions: ['gm.me', 'mail.context'] }))
+  routes['/gm/mail/context'] = () => limited
+  routes['/gm/auth/me'] = () => limited
+  manager = useOrders(shallowRef(limited), () => manager.reset(), () => {})
+  await manager.review(all)
+  assert.ok(manager.preview.value)
+  manager.confirmation.value = CONFIRM_ALL
+  routes['/gm/auth/me'] = () => ({ ...limited, permissions: ['gm.me', 'mail.context'] })
+  await manager.submit()
+  assert.equal(manager.preview.value, null)
+  assert.equal(calls.some(c => c.method === 'POST'), false)
+})
+
+test('邮件各操作按核对链逐项放行，不能从角色名推断授权', () => {
+  const required = {
+    read: ['mail.read'],
+    send: ['gm.player.read', 'mail.read', 'mail.send'],
+    'send-all': ['mail.send_all'],
+    resume: ['mail.read', 'mail.resume'],
+  }
+  for (const [op, grants] of Object.entries(required)) {
+    const permissions = ['gm.me', 'mail.context', ...grants]
+    for (const role of ['operator', 'support', 'admin']) {
+      assert.ok(canMail({ ...account, role, permissions }, op))
+      for (const drop of permissions) {
+        assert.equal(canMail({ ...account, role, permissions: permissions.filter(p => p !== drop) }, op), false)
+      }
+    }
+  }
+  assert.equal(canMail(account, 'unknown'), false)
 })

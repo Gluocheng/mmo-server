@@ -20,6 +20,8 @@ SELECT version,db_role,file_name,sql_sha256,schema_sha256,action,release_id FROM
 
 SELECT @@server_uuid,DATABASE(),@@version,@@global.read_only,@@global.super_read_only,@@session.autocommit
 
+SELECT @@server_uuid,DATABASE(),@@session.autocommit
+
 SELECT COUNT(*),COALESCE(MAX(id),0),COALESCE(MAX(version),0) FROM cfg_version
 
 SELECT release_id,previous_release_id,package_sha256,before_version,after_version,

@@ -40,7 +40,7 @@ func (l *runtimeLab) checkDrift(t *testing.T) {
 	} {
 		t.Run("DB-09/"+tc.key, func(t *testing.T) {
 			d := l.newDB(t, "player")
-			d.reference(t)
+			d.applyVersion(t, 1)
 			if tc.sql != "" {
 				execSQL(t, d.DB, tc.sql)
 			} else {

@@ -89,6 +89,16 @@ func TestMailLogVisibility(t *testing.T) {
 				}
 				w := httptest.NewRecorder()
 				mux.ServeHTTP(w, r)
+				// 严格鉴权后：过期/混带/重复/库内失效账号不再返回 200；仅合法具名与旧令牌兼容身份可查。
+				if !named && who != "token" && who != "bearer" {
+					if w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
+						t.Errorf("无效凭据应拒绝: %s %d", who, w.Code)
+					}
+					if strings.Contains(w.Body.String(), "private-mail-marker") {
+						t.Errorf("无效凭据泄露邮件日志: %s", who)
+					}
+					continue
+				}
 				var got struct {
 					Total int
 					List  []persistence.GMOpLogView
@@ -157,5 +167,29 @@ func TestMailDeniedAudit(t *testing.T) {
 		if tc.op == "resume" && tc.keep && !strings.Contains(log.Detail, "jobId=9007199254740993") {
 			t.Fatal("任务号丢失或截断")
 		}
+	}
+}
+
+// TestStaleMailAudit 在角色或账号信息变动后保留库内编号和当前账号名，不采纳旧会话或请求字段。
+func TestStaleMailAudit(t *testing.T) {
+	for _, update := range []map[string]any{{"disabled": true}, {"role": "admin"}, {"username": "updated"}} {
+		_, db := mailTestApp(t)
+		if err := db.Model(&model.GMUser{}).Where("id = ?", 2).Updates(update).Error; err != nil {
+			t.Fatal(err)
+		}
+		mux := testMux("machine")
+		rbacCall(t, mux, "bob", "POST", "mail/send-all", `{"operator":"forged","content":"secret-marker"}`, 403)
+		var row model.GMOpLog
+		if err := db.Last(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		want := "bob"
+		if update["username"] != nil {
+			want = "updated"
+		}
+		if row.Operator != want || !strings.Contains(row.Detail, "userId=2 ") || strings.Contains(row.Detail, "secret-marker") || row.ResultCode != code.GmForbidden {
+			t.Fatalf("拒绝身份不可信 %+v", row)
+		}
+		rbacCall(t, mux, "bob", "GET", "ops/logs", "", 401)
 	}
 }

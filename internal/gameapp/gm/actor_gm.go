@@ -25,6 +25,8 @@ func (p *ActorGM) OnFindChild(msg *cfacade.Message) (cfacade.IActor, bool) {
 	var childActor cfacade.IActor
 	var err error
 	switch childID {
+	case "giftcode":
+		childActor, err = p.Child().Create(childID, &actorGMGiftCode{})
 	case "mail":
 		childActor, err = p.Child().Create(childID, &actorGMMail{})
 	case "config":
@@ -39,6 +41,8 @@ func (p *ActorGM) OnFindChild(msg *cfacade.Message) (cfacade.IActor, bool) {
 		childActor, err = p.Child().Create(childID, &actorGMWorld{})
 	case "time":
 		childActor, err = p.Child().Create(childID, &actorGMTime{})
+	case "ops":
+		childActor, err = p.Child().Create(childID, &actorGMOpsSwitch{})
 	default:
 		clog.Warnf("gm: unknown domain %s", childID)
 		return nil, false

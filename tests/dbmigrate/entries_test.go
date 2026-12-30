@@ -139,7 +139,7 @@ func (l *runtimeLab) entryTests(t *testing.T) {
 				if kind == "catalog" {
 					focus = c
 				}
-				execSQL(t, focus.DB, "UPDATE schema_migrations SET version=2")
+				execSQL(t, focus.DB, "UPDATE schema_migrations SET version=version+1")
 			}
 			before := snapshotOf(t, focus, false, false)
 			exe, e := os.Executable()
@@ -156,7 +156,7 @@ func (l *runtimeLab) entryTests(t *testing.T) {
 				t.Fatalf("独立入口 %s 失败 %v，诊断 %s", kind, e, why)
 			}
 			if kind == "auto" {
-				if len(tableNames(t, p.DB)) != 19 || len(tableNames(t, c.DB)) != 14 {
+				if len(tableNames(t, p.DB)) != 28 || len(tableNames(t, c.DB)) != 14 {
 					t.Fatal("开发模式表数不符")
 				}
 				count(t, p.DB, "SELECT next_value FROM id_sequences WHERE name='player_id'", 100001)

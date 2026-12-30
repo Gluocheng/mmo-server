@@ -1,6 +1,8 @@
 package actor
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"github.com/example/mmo-server/internal/persistence"
 	"github.com/example/mmo-server/internal/protocol"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 // ActorPwd 登录服密码哈希父 Actor，路径 {node}.pwd。只负责限流和分发，不算哈希。
@@ -81,10 +84,12 @@ func (p *ActorPwd) issueOutside(m *cfacade.Message) {
 		replyCode(m, code.LoginBusy)
 		return
 	}
-	var account protocol.IssueTokenResponse
-	rc := p.CallWait(p.NewMyChildPath(strconv.Itoa(id)), "hashAccount", req, &account)
+	// 子工人只回传已验证的 UID 和密码版本，保留公开登录协议及工人名额边界。
+	var reply wrapperspb.BytesValue
+	rc := p.CallWait(p.NewMyChildPath(strconv.Itoa(id)), "hashAccount", req, &reply)
 	p.gate.Release(id)
-	if rc != code.OK || account.Uid < 1 {
+	var account persistence.VerifiedLogin
+	if rc != code.OK || json.Unmarshal(reply.Value, &account) != nil || account.UID < 1 {
 		_ = persistence.RecordLoginFailure(req.ClientIp, req.Nickname)
 		if rc == code.OK {
 			rc = code.LoginFail
@@ -92,19 +97,19 @@ func (p *ActorPwd) issueOutside(m *cfacade.Message) {
 		replyCode(m, rc)
 		return
 	}
-	if c := rejectIfBanned(account.Uid); c != code.OK {
+	if c := rejectIfBanned(account.UID); c != code.OK {
 		replyCode(m, c)
 		return
 	}
 	_ = persistence.ClearLoginFailure(req.ClientIp, req.Nickname)
-	accessToken, accessExpireAt, refreshToken, refreshExpireAt, err := persistence.IssueTokenPair(account.Uid, deviceID)
+	accessToken, accessExpireAt, refreshToken, refreshExpireAt, err := persistence.IssueLoginTokenPair(account.UID, deviceID, account.PasswordChangedAt)
 	if err != nil {
-		clog.Warnf("issueToken pair fail uid=%d err=%v", account.Uid, err)
+		clog.Warnf("issueToken pair fail uid=%d err=%v", account.UID, err)
 		replyCode(m, code.LoginFail)
 		return
 	}
 	replyIssue(m, &protocol.IssueTokenResponse{
-		Uid:             account.Uid,
+		Uid:             account.UID,
 		AccessToken:     accessToken,
 		AccessExpireAt:  accessExpireAt,
 		RefreshToken:    refreshToken,
@@ -135,19 +140,23 @@ func (p *ActorPwdWorker) OnInit() {
 }
 
 // hashAccount 在事务外算 bcrypt，再在短事务里查号或建号。
-func (p *ActorPwdWorker) hashAccount(req *protocol.IssueTokenRequest) (*protocol.IssueTokenResponse, int32) {
+func (p *ActorPwdWorker) hashAccount(req *protocol.IssueTokenRequest) (*wrapperspb.BytesValue, int32) {
 	if req == nil {
 		return nil, code.LoginFail
 	}
-	uid, err := persistence.LoginOrCreateAccount(req.Nickname, req.Password)
-	if err != nil || uid < 1 {
-		clog.Warnf("issueToken account fail nickname=%s uid=%d err=%v", req.Nickname, uid, err)
+	account, err := persistence.VerifyOrCreateLogin(context.Background(), req.Nickname, req.Password)
+	if err != nil || account.UID < 1 {
+		clog.Warnf("issueToken account fail nickname=%s uid=%d err=%v", req.Nickname, account.UID, err)
 		if errors.Is(err, persistence.ErrInvalidPassword) {
 			return nil, code.InvalidPassword
 		}
 		return nil, code.LoginFail
 	}
-	return &protocol.IssueTokenResponse{Uid: uid}, code.OK
+	data, err := json.Marshal(account)
+	if err != nil {
+		return nil, code.LoginFail
+	}
+	return wrapperspb.Bytes(data), code.OK
 }
 
 func replyCode(m *cfacade.Message, c int32) {

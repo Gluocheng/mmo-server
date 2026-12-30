@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package mmo.protocol.v1;
+
+option go_package = "github.com/example/mmo-server/internal/protocolpb/gen;protocolpb";
+
+import "gm_ops.proto";
+
+// 活动开关视图。effective 由服务端按 gtime 与时间窗实时计算；时间字段为 Unix 秒，0 表示未设置。
+message GmOpsSwitchView {
+  string key = 1 [json_name = "key"];
+  bool enabled = 2 [json_name = "enabled"];
+  bool effective = 3 [json_name = "effective"];
+  int64 version = 4 [json_name = "version"];
+  int64 starts_at = 5 [json_name = "startsAt"];
+  int64 ends_at = 6 [json_name = "endsAt"];
+  string reason = 7 [json_name = "reason"];
+  string updated_by = 8 [json_name = "updatedBy"];
+  int64 updated_at = 9 [json_name = "updatedAt"];
+}
+
+message GmOpsSwitchListRequest {
+  string key = 1 [json_name = "key"];
+  GmOpsAccess access = 2 [json_name = "access"];
+}
+
+message GmOpsSwitchListResponse {
+  repeated GmOpsSwitchView list = 1 [json_name = "list"];
+}
+
+message GmOpsSwitchGetRequest {
+  string key = 1 [json_name = "key"];
+  GmOpsAccess access = 2 [json_name = "access"];
+}
+
+// GM 设置活动开关（内部请求）。expectedVersion=0 表示新建，>0 必须等于当前版本。
+message GmOpsSwitchSetRequest {
+  string key = 1 [json_name = "key"];
+  bool enabled = 2 [json_name = "enabled"];
+  int64 starts_at = 3 [json_name = "startsAt"];
+  int64 ends_at = 4 [json_name = "endsAt"];
+  string reason = 5 [json_name = "reason"];
+  int64 expected_version = 6 [json_name = "expectedVersion"];
+  string request_id = 7 [json_name = "requestId"];
+  GmOpsAccess access = 8 [json_name = "access"];
+}
+
+message GmOpsSwitchSetResponse {
+  string key = 1 [json_name = "key"];
+  bool enabled = 2 [json_name = "enabled"];
+  bool effective = 3 [json_name = "effective"];
+  int64 version = 4 [json_name = "version"];
+  int64 updated_at = 5 [json_name = "updatedAt"];
+  string request_id = 6 [json_name = "requestId"];
+}

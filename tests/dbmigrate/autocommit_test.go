@@ -67,7 +67,7 @@ func checkAutocommit(t *testing.T, d *database, cli string, legacy bool) {
 	t.Helper()
 	args := []string{"up"}
 	if legacy {
-		d.reference(t)
+		d.applyVersion(t, 1)
 		if d.role == "player" {
 			oldPlayer(t, d.DB)
 		} else {
@@ -92,15 +92,19 @@ func checkAutocommit(t *testing.T, d *database, cli string, legacy bool) {
 	committed := *d
 	committed.DB = d.connect(t, "root", d.password, d.name)
 	defer committed.Close()
-	checkMetadata(t, &committed, args[0])
-	var release string
-	must(t, committed.QueryRow("SELECT release_id FROM mmo_schema_history WHERE version=1").Scan(&release))
-	if release != r.release["release_id"] {
+	version := latestVersion(d.role)
+	if legacy {
+		version = 1
+	}
+	checkMetadata(t, &committed, version, args[0])
+	var records int
+	must(t, committed.QueryRow("SELECT COUNT(*) FROM mmo_schema_history WHERE release_id=?", r.release["release_id"]).Scan(&records))
+	if records != version {
 		t.Fatal("重连后读到的成功历史与发布单不匹配")
 	}
 	if legacy {
 		compare(t, before, snapshotOf(t, &committed, true, false))
 	}
 	r.check(t, 0, true, "verify", "-against=current")
-	t.Logf("%s %s 新会话 autocommit=1，锁前和锁内绑定，断开重连确认 version=1、dirty=0、本次历史恰一行", d.role, args[0])
+	t.Logf("%s %s 新会话 autocommit=1，锁前和锁内绑定，断开重连确认 version=%d、dirty=0、本次历史 %d 行", d.role, args[0], version, records)
 }

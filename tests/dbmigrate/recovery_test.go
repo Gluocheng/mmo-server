@@ -66,8 +66,8 @@ func (l *runtimeLab) recoveryTests(t *testing.T, b *releaseBuild, svc *services)
 		other := pair.plan(t, b, nil, nil)
 		other.run(t, "begin", 4, "state", "release_busy", "state", true)
 		first.ready(t, false)
-		checkMetadata(t, pair.p, "up")
-		checkMetadata(t, pair.c, "up")
+		checkMetadata(t, pair.p, latestVersion("player"), "up")
+		checkMetadata(t, pair.c, latestVersion("config"), "up")
 		first.smoke(t, svc, false)
 		first.finish(t)
 		first.run(t, "apply", 3, "state", "release_finished", "release_id", true)
@@ -119,7 +119,7 @@ func (l *runtimeLab) recoveryTests(t *testing.T, b *releaseBuild, svc *services)
 	})
 	if ok {
 		t.Run("DB-11C/rollback", func(t *testing.T) {
-			// 禁止错误签核；不同结构的真实制品即使携带兼容声明也不能接受 V1 目标。
+			// 不同结构的真实制品即使携带兼容声明也不能接受旧目标。
 			if candidate.image == b.image {
 				t.Fatal("未形成独立回退制品")
 			}

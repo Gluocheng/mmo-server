@@ -13,6 +13,7 @@ import (
 	"github.com/example/mmo-server/internal/gameapp/combat"
 	"github.com/example/mmo-server/internal/gameapp/config"
 	"github.com/example/mmo-server/internal/gameapp/equip"
+	"github.com/example/mmo-server/internal/gameapp/giftcode"
 	"github.com/example/mmo-server/internal/gameapp/gm"
 	"github.com/example/mmo-server/internal/gameapp/mail"
 	"github.com/example/mmo-server/internal/gameapp/party"
@@ -42,6 +43,7 @@ func Run(profileFilePath, nodeID, releaseFile string) {
 		panic("迁移待领奖励失败")
 	}
 	app.AddActors(&mail.ActorMails{})
+	app.AddActors(&giftcode.ActorGiftCodes{})
 	app.AddActors(&player.ActorPlayers{})
 	app.AddActors(&party.ActorParties{})
 	app.AddActors(&chat.ActorChats{})

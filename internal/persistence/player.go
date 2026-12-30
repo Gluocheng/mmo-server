@@ -10,6 +10,7 @@ import (
 	"github.com/example/mmo-server/internal/protocol"
 	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // 多角色相关错误。
@@ -106,6 +107,11 @@ func GetPlayerByPlayerID(uid, playerID int64) (*protocol.PlayerInfo, bool, error
 	return GetPlayerByPlayerIDContext(context.Background(), uid, playerID)
 }
 
+// lockCharacterAccount 在计数前以账号行串行化同账号的创角和软删恢复。
+func lockCharacterAccount(tx *gorm.DB, uid int64) error {
+	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("uid").Where("uid = ?", uid).Take(&model.Account{}).Error
+}
+
 // createPlayerInTx 在事务内创建角色，受角色数上限和全服未删除重名约束。
 // playerID 大于 0 时使用已经领走的编号；否则仍在本事务内发号，回滚会退回编号。
 func createPlayerInTx(ctx context.Context, uid int64, name string, playerID int64) (*protocol.PlayerInfo, bool, error) {
@@ -114,7 +120,10 @@ func createPlayerInTx(ctx context.Context, uid int64, name string, playerID int6
 		return nil, false, nil
 	}
 
-	// 上限校验：软删角色不释放配额。
+	// 历史创角入口允许独立分配的 UID；没有账号时恢复必定拒绝，不存在名额竞争。
+	if err := lockCharacterAccount(DBFromContext(ctx).WithContext(ctx), uid); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, false, err
+	}
 	count, err := countPlayersByUIDInTx(ctx, uid)
 	if err != nil {
 		return nil, false, err

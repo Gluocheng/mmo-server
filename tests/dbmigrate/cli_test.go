@@ -32,12 +32,12 @@ func newRun(t *testing.T, d *database, cli string, existing bool) *invocation {
 		"import": false, "before": content, "after": content,
 	}}
 	for _, role := range []string{"player", "config"} {
-		m, _ := readManifest(t, role)
+		m, _ := readVersion(t, role, latestVersion(role))
 		name := d.name
 		if role != d.role {
 			name += "peer"
 		}
-		release[role] = map[string]any{"server_uuid": d.uuid, "database": name, "version": 1,
+		release[role] = map[string]any{"server_uuid": d.uuid, "database": name, "version": m.Version,
 			"sql_sha256": m.SQLHash, "schema_sha256": m.SchemaHash}
 	}
 	return &invocation{d: d, cli: cli, dir: t.TempDir(), env: env, user: d.user, pass: d.pass, release: release}

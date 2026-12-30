@@ -25,8 +25,8 @@
       <n-text v-if="job.status === 'completed'">完成表示收件记录已写入，领取情况请查领取记录。</n-text>
       <n-alert v-if="job.status === 'expired'" type="warning">任务已过期，剩余目标停止投递，不可恢复。</n-alert>
       <template v-if="job.status === 'paused'">
-        <n-alert type="warning">任务已暂停。请核对最近错误、待投人数和暂停版本，排障后由管理员恢复原任务。</n-alert>
-        <template v-if="context.role === 'admin'">
+        <n-alert type="warning">任务已暂停。请核对最近错误、待投人数和暂停版本，排障后由获授权的账号恢复原任务。</n-alert>
+        <template v-if="canMail(context, 'resume')">
           <n-input v-model:value="reason" type="textarea" placeholder="修复原因（必填，最多 256 字）" />
           <n-button type="warning" :disabled="locked || busy" @click="preview">核查恢复</n-button>
         </template>
@@ -37,7 +37,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { jobLabels, requiredText, shouldPoll, timestamp } from './model.js'
+import { canMail, jobLabels, requiredText, shouldPoll, timestamp } from './model.js'
 import { fetchJob } from './service.js'
 
 const props = defineProps({ context: Object, active: Boolean, locked: Boolean })
@@ -110,7 +110,7 @@ function open(jobId) {
 
 // 当前版本随预览冻结，提交前由写入流程重新核对。
 function preview() {
-  if (job.value?.status !== 'paused') return
+  if (!canMail(props.context, 'resume') || props.locked || job.value?.status !== 'paused') return
   try {
     const { jobId, pauseVersion } = job.value
     const body = { jobId, pauseVersion, reason: requiredText(reason.value.trim(), 256, '修复原因') }

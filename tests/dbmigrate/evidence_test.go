@@ -22,6 +22,7 @@ func TestRequiredRuns(t *testing.T) {
 		{"missing-nested", "DB-01/partialRevokes/baseline", false},
 		{"missing-autocommit-up", "DB-01/autocommit/config", false},
 		{"missing-autocommit-baseline", "DB-02/autocommit/player", false},
+		{"missing-gm-history", "DB-08A/interruptGMHistory", false},
 		{"fixtures-cannot-accept", "DB-08A/competition", false},
 		{"runtime-full", "", true},
 		{"runtime-no-nodes", "DB-06A/cluster", false},

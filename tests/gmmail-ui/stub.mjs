@@ -11,6 +11,27 @@ export const unsafeText = '<b data-gm-probe>隔离正文</b>'
 const createdAt = '1711000000'
 const plus = (id, n) => String(BigInt(id) + BigInt(n))
 
+// 仅列出邮件验收会用到的权限样本。每个用例可单独改变授权，角色名不参与放行。
+export const operatorPermissions = Object.freeze([
+  'gm.me', 'gm.audit.read', 'gm.config.read', 'gm.player.read', 'mail.context', 'mail.read', 'mail.send',
+])
+
+// 对照 GM 路由和 MailOpPermission。按 playerId 核对收件人还会经过外层查角守卫。
+const readPermissions = new Map([
+  ['auth/me', ['gm.me']],
+  ['config/catalog', ['gm.config.read']],
+  ['player', ['gm.player.read', 'mail.read']],
+  ['mail/context', ['mail.context']],
+  ['mail/job', ['mail.read']],
+  ['mail/list', ['mail.read']],
+  ['mail/claims', ['mail.read']],
+])
+const writePermissions = new Map([
+  ['mail/send', ['mail.send']],
+  ['mail/send-all', ['mail.send_all']],
+  ['mail/resume', ['mail.resume']],
+])
+
 // 第 1 页以同一封邮件的其他收件号作为干扰，第 2 页才出现准确收件号。
 function rows(kind, q) {
   const page = Number(q.page ?? 1)
@@ -35,7 +56,10 @@ function rows(kind, q) {
 // 模拟契约和故障，只记录浏览器的实际请求，不替代服务端权限或事务验收。
 export function makeGM() {
   const gm = {
-    me: { userId: '9007199254741093', username: 'gm-test-a', role: 'admin', displayName: '隔离甲' },
+    me: {
+      userId: '9007199254741093', username: 'gm-test-a', role: 'admin', displayName: '隔离甲',
+      permissions: [...operatorPermissions, 'gm.user.manage', 'mail.send_all', 'mail.resume'],
+    },
     binding: { environment: 'mmo-dev', remoteSubject: 'cherry-ui.remote.game.10001', targetId: target, maxItems: 10 },
     job: {
       jobId: job, mailId: mail, status: 'paused', pauseVersion: version, total: '9007199254740995',
@@ -51,31 +75,42 @@ export function makeGM() {
     const h = await req.allHeaders()
     assert(h.cookie?.startsWith('gm_session='), '浏览器缺少本次合成会话')
     const reply = (body, status = 200) => route.fulfill({ status, json: { code: 0, message: 'ok', ...body } })
-    const forbidden = () => reply({ code: 40032, message: '拒绝' }, 403)
+    const forbidden = () => reply({ code: 40032, message: 'forbidden' }, 403)
+    const { userId: accountId, username, role, displayName, permissions } = gm.me
+    const identity = { userId: accountId, username, role, displayName }
     if (key === 'auth/logout' && req.method() === 'POST') {
       gm.signedIn = false
       return reply({})
     }
     if (key === 'auth/login' && req.method() === 'POST') {
       gm.signedIn = true
-      return reply(gm.me)
-    }
-    // 会话存储不可用时仍保留登录状态，以便独立模拟恢复或确实过期。
-    if (key === 'auth/me') {
-      assert.equal(req.method(), 'GET')
-      if (gm.authUnavailable) return reply({ code: 40001, message: 'session unavailable' }, 503)
-      return gm.signedIn ? reply(gm.me) : reply({ code: 40029, message: 'unauthorized' }, 401)
+      return reply(identity)
     }
     if (key === 'health') return reply({ natsConnected: !gm.offline, remoteSubject: gm.binding.remoteSubject })
-    if (!gm.signedIn) return reply({ code: 401 }, 401)
-    const mixed = !!(h.authorization || h['x-gm-token'])
-    if (req.method() === 'GET') {
-      gm.reads.push({ key, q })
-      if (mixed && key.startsWith('mail/')) return forbidden()
-      if (gm.offline && key.startsWith('mail/')) return reply({ code: -1 }, 503)
+    const get = req.method() === 'GET'
+    if (!get) assert.equal(req.method(), 'POST')
+    const required = (get ? readPermissions : writePermissions).get(key)
+    assert(required, '未登记请求 ' + req.method() + ' ' + key)
+    // 拒绝也记录调用，防止错误发出的请求被桩拦下后被误判为浏览器未提交。
+    let write
+    if (get) {
+      if (key !== 'auth/me') gm.reads.push({ key, q })
+    } else {
+      const [userId, remoteSubject, targetId] = ['user-id', 'route', 'target'].map(k => h['x-gm-mail-' + k])
+      write = { key, body: req.postDataJSON(), userId, remoteSubject, targetId, rejected: true }
+      gm.writes.push(write)
+    }
+    // 存储故障保留会话。所有受保护的请求都禁止混带凭据，故障注入也不能绕过权限检查。
+    if (gm.authUnavailable) return reply({ code: 40090, message: 'session unavailable' }, 503)
+    if (Object.hasOwn(h, 'authorization') || Object.hasOwn(h, 'x-gm-token')) return forbidden()
+    if (!gm.signedIn) return reply({ code: 40029, message: 'unauthorized' }, 401)
+    if (!Array.isArray(permissions) || !required.every(p => permissions.includes(p))) return forbidden()
+    if (get) {
+      if (key === 'auth/me') return reply({ ...identity, permissions: [...new Set(permissions)].sort() })
+      if (gm.offline && key.startsWith('mail/')) return reply({ code: 40076, message: 'mail service unavailable' }, 503)
       if (gm.overrides[key]) return gm.overrides[key]({ route, reply, q })
       switch (key) {
-        case 'mail/context': return reply({ ...gm.me, ...gm.binding })
+        case 'mail/context': return reply({ userId: accountId, username, role, ...gm.binding })
         case 'config/catalog': return reply({
           bagTypes: [{ id: 2, name: '消耗品' }], items: [{ id: 1002, name: '隔离药水', bagType: 2 }],
         })
@@ -93,17 +128,12 @@ export function makeGM() {
         default: throw new Error('未登记 GET ' + key)
       }
     }
-    assert.equal(req.method(), 'POST')
-    assert(['mail/send', 'mail/send-all', 'mail/resume'].includes(key), '未登记写请求 ' + key)
-    const body = req.postDataJSON()
-    const readHeaders = ['user-id', 'route', 'target'].map(k => h['x-gm-mail-' + k])
-    const [userId, remoteSubject, targetId] = readHeaders
-    const write = { key, body, userId, remoteSubject, targetId, rejected: true }
-    gm.writes.push(write)
-    if (mixed || userId !== gm.me.userId || (key !== 'mail/send' && gm.me.role !== 'admin')) return forbidden()
-    if (targetId !== gm.binding.targetId || remoteSubject !== gm.binding.remoteSubject || gm.offline) {
-      return reply({ code: 400 }, 400)
+    const { body, userId, remoteSubject, targetId } = write
+    if (userId !== accountId) return forbidden()
+    if (targetId !== gm.binding.targetId || remoteSubject !== gm.binding.remoteSubject) {
+      return reply({ code: 40075 }, 400)
     }
+    if (gm.offline) return reply({ code: 40076, message: 'mail service unavailable' }, 503)
     assert.match(body.requestId, /^[a-f0-9]{64}:[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i)
     assert(body.requestId.startsWith(targetId + ':'))
     assert(!body.operator, '不应由浏览器传入操作人')

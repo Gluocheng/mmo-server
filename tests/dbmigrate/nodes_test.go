@@ -311,16 +311,21 @@ func (x *cluster) deniedNode(t *testing.T, kind, id, why string) {
 		if kind == "configVersion" {
 			d = x.c
 		}
-		execSQL(t, d.DB, "UPDATE schema_migrations SET version=2")
-		defer execSQL(t, d.DB, "UPDATE schema_migrations SET version=1")
+		execSQL(t, d.DB, "UPDATE schema_migrations SET version=version+1")
+		defer execSQL(t, d.DB, "UPDATE schema_migrations SET version=?", latestVersion(d.role))
 	case "missing":
 		execSQL(t, x.p.DB, "DELETE FROM schema_migrations")
-		defer execSQL(t, x.p.DB, "INSERT INTO schema_migrations VALUES(1,0)")
+		defer execSQL(t, x.p.DB, "INSERT INTO schema_migrations VALUES(?,0)", latestVersion("player"))
 	case "dirty", "history":
 		// 直接使用本轮真实中断的 DB-08A 现场，不通过手工写版本行构造异常。
 		y := *x
 		x = &y
-		d := crashAt(t, x.sandbox, x.migrate, kind == "history")
+		var d *database
+		if kind == "history" {
+			d = crashBeforeGMHistory(t, x.sandbox, x.migrate)
+		} else {
+			d = crashAt(t, x.sandbox, x.migrate, false)
+		}
 		x.p = d
 		x.pu = map[string]credential{id: d.restricted(t, false)}
 	}

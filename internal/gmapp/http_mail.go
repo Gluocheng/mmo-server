@@ -11,6 +11,7 @@ import (
 
 	cproto "github.com/cherry-game/cherry/net/proto"
 	"github.com/example/mmo-server/internal/code"
+	"github.com/example/mmo-server/internal/gmauth"
 	"github.com/example/mmo-server/internal/gmmail"
 	"github.com/example/mmo-server/internal/persistence"
 	pb "github.com/example/mmo-server/internal/protocolpb/gen"
@@ -25,37 +26,28 @@ func (a *App) registerMailRoutes(mux *http.ServeMux) {
 	}
 }
 
-// mailIdentity 禁用混合凭据、重复会话及令牌降级。机器仅可查看单任务计数。
+// mailIdentity 与通用路由共用严格凭据解析。旧账号快照失效沿用邮件 403，拒绝审计只使用库内身份。
 func (a *App) mailIdentity(r *http.Request, op string) (gmmail.Access, int32) {
+	// 具名 /gm/player 按编号核对时已在外层鉴权，复用身份后继续核对邮件读取权限。
+	id, ok := identityFrom(r)
+	var err error
+	if !ok {
+		id, err = a.authorizeRequest(r)
+	}
 	var v gmmail.Access
-	cookies := r.CookiesNamed(gmSessionCookie)
-	n := len(r.Header.Values("X-GM-Token")) + len(r.Header.Values("Authorization"))
-	if len(cookies) > 1 || len(cookies) == 0 && n > 1 {
-		return v, code.GmForbidden
+	if !id.Token {
+		v.UserID, v.Username, v.Role = id.UserID, id.Username, id.Role
 	}
-	if len(cookies) == 0 {
-		if n == 0 || a.token == "" || !a.tokenOK(r) {
-			return v, code.GmUnauthorized
-		}
-		v.Token = true
-		if op != "job" {
-			return v, code.GmForbidden
-		}
-		return v, code.OK
-	}
-	s, e := persistence.GetGMSession(cookies[0].Value)
-	// 故障时即便混带有效令牌也只能返回待核对，不能伪装成过期或降级成机器调用。
-	if e != nil && !errors.Is(e, persistence.ErrGMSessionGone) {
-		return v, code.MailFailed
-	}
-	if n > 0 {
-		return v, code.GmForbidden
-	}
-	if e != nil {
+	switch {
+	case errors.Is(err, persistence.ErrGMSessionGone):
 		return v, code.GmUnauthorized
+	case errors.Is(err, errGMStaleAccount), errors.Is(err, errGMForbidden):
+		return v, code.GmForbidden
+	case err != nil:
+		return v, code.GmSessionUnavailable
 	}
-	v.UserID, v.Username, v.Role = s.UserID, s.Username, s.Role
-	if v.Role != persistence.GMRoleAdmin && (v.Role != persistence.GMRoleOperator || op == "send-all" || op == "resume") {
+	v.Token = id.Token
+	if (id.Token && op != "job") || !id.has(gmauth.MailOpPermission(op)) {
 		return v, code.GmForbidden
 	}
 	return v, code.OK
@@ -158,8 +150,8 @@ func (a *App) handleMail(w http.ResponseWriter, r *http.Request, op string, rpc 
 	}
 	if c != code.OK {
 		// 具名会话已确认但权限不足。沿用 1 MiB 和 ProtoJSON 限制，忽略解析结果对鉴权的影响。
-		// 匿名、令牌和身份不明请求均不读正文，任何拒绝均不进入转发路径。
-		if access.UserID > 0 && gmmail.Write(op) && r.Method == http.MethodPost {
+		// 旧账号只保留库内编号和用户名，未通过身份核验或存储故障时禁止读取正文。
+		if c == code.GmForbidden && access.UserID > 0 && access.Role != "" && gmmail.Write(op) && r.Method == http.MethodPost {
 			denied, _ := mailParams(w, r, op)
 			requestID, playerID, jobID = mailAuditIDs(denied)
 		}

@@ -101,6 +101,33 @@ func endpoint(raw string) (string, error) {
 	return net.JoinHostPort("127.0.0.1", ps[0].HostPort), nil
 }
 
+// privateNetwork 每轮单独建桥接网络，不把临时 MySQL 接到已有容器所在的网络。
+// 先注册网络清理，令后注册的容器清理先执行，且只删除本轮实际创建的网络。
+func privateNetwork(t *testing.T, ctx context.Context, nonce string) string {
+	t.Helper()
+	out, err := docker(ctx, "network", "create", "--label", label+"="+nonce, "mmo-dbm-"+nonce).Output()
+	must(t, err)
+	id := strings.TrimSpace(string(out))
+	if !regexp.MustCompile("^[0-9a-f]{64}$").MatchString(id) {
+		t.Fatal("无法核实隔离网络 ID")
+	}
+	t.Cleanup(func() {
+		clean, stop := context.WithTimeout(context.Background(), 15*time.Second)
+		defer stop()
+		info, err := docker(clean, "network", "inspect", "--format", `{{.Id}} {{index .Labels "mmo.dbmigrate.run"}}`, id).Output()
+		if err != nil || strings.TrimSpace(string(info)) != id+" "+nonce {
+			t.Errorf("隔离网络归属不符，拒绝清理 %s", id)
+			return
+		}
+		if err := docker(clean, "network", "rm", id).Run(); err != nil {
+			t.Errorf("清理隔离网络失败 %s: %v", id, err)
+			return
+		}
+		t.Logf("已清理本轮网络 %.12s", id)
+	})
+	return id
+}
+
 // start 先在全新容器内验证最终 TCP 实例的 UUID，才建立首条宿主机回环连接。
 func start(t *testing.T) *sandbox {
 	t.Helper()
@@ -112,7 +139,8 @@ func start(t *testing.T) *sandbox {
 	if *mode == "release" {
 		logMode = "--log-bin=mysql-bin"
 	}
-	cmd := docker(ctx, "run", "--pull=never", "--rm", "--detach", "--label", label+"="+s.nonce,
+	network := privateNetwork(t, ctx, s.nonce)
+	cmd := docker(ctx, "run", "--pull=never", "--rm", "--detach", "--network", network, "--label", label+"="+s.nonce,
 		"--name", "mmo-dbm-"+s.nonce, "--tmpfs=/var/lib/mysql:rw,nosuid,size=768m", "-p", "127.0.0.1::3306",
 		"-e", "MYSQL_ROOT_PASSWORD", "-e", "MYSQL_ROOT_HOST=%", image,
 		"--character-set-server=utf8mb4", "--collation-server="+collation, "--innodb-buffer-pool-size=64M", logMode)
@@ -140,6 +168,10 @@ func start(t *testing.T) *sandbox {
 	})
 	if !s.owned(ctx) {
 		t.Fatal("无法核实容器归属")
+	}
+	attached, err := s.inspect(ctx, `{{range .NetworkSettings.Networks}}{{.NetworkID}}{{end}}`)
+	if err != nil || attached != network {
+		t.Fatal("MySQL 未独占本轮隔离网络")
 	}
 	raw, err := s.inspect(ctx, `{"Tmpfs":{{json .HostConfig.Tmpfs}},"Mounts":{{json .Mounts}},"Ports":{{json .NetworkSettings.Ports}}}`)
 	must(t, err)

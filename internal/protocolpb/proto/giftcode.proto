@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package mmo.protocol.v1;
+
+option go_package = "github.com/example/mmo-server/internal/protocolpb/gen;protocolpb";
+
+// 玩家礼包码兑换请求。requestId 格式为 <uid>:<标准小写 UUID>。
+message GiftCodeRedeemRequest {
+  string code = 1 [json_name = "code"];
+  int64 player_id = 2 [json_name = "playerId"];
+  string request_id = 3 [json_name = "requestId"];
+}
+
+// 礼包码奖励道具项，与兑换邮件附件一一对应。
+message GiftCodeRedeemItem {
+  int32 item_id = 1 [json_name = "itemId"];
+  int32 count = 2 [json_name = "count"];
+}
+
+// 兑换成功响应：奖励通过系统邮件发放，返回邮件编号与道具清单。
+message GiftCodeRedeemResponse {
+  int64 mail_id = 1 [json_name = "mailId"];
+  int64 player_mail_id = 2 [json_name = "playerMailId"];
+  repeated GiftCodeRedeemItem items = 3 [json_name = "items"];
+}

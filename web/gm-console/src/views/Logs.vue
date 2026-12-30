@@ -9,11 +9,11 @@
         clearable
         start-placeholder="开始时间"
         end-placeholder="结束时间"
-        style="width: 360px"
+        style="width: min(360px, 60vw)"
       />
       <n-button type="primary" :loading="busy" @click="load(1)">查询</n-button>
     </n-space>
-    <n-data-table :columns="columns" :data="rows" :loading="busy" :pagination="false" />
+    <n-data-table :scroll-x="1200" :columns="columns" :data="rows" :loading="busy" :pagination="false" />
     <n-pagination
       v-if="total > 0"
       v-model:page="page"
@@ -44,8 +44,8 @@ const columns = [
   { title: '时间', key: 'createdAtUnix', width: 180, render: (row) => formatUnix(row.createdAtUnix) },
   { title: '操作者', key: 'operator', width: 120 },
   { title: '动作', key: 'action', width: 140 },
-  { title: 'uid', key: 'targetUid', width: 90 },
-  { title: 'playerId', key: 'targetPlayerId', width: 100 },
+  { title: 'uid', key: 'targetUid', width: 180 },
+  { title: 'playerId', key: 'targetPlayerId', width: 180 },
   { title: '结果码', key: 'resultCode', width: 80 },
   { title: '详情', key: 'detail' },
 ]

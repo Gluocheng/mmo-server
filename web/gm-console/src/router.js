@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { createRouter, createWebHistory, isNavigationFailure, NavigationFailureType } from 'vue-router'
 import { authDecision, fetchMe } from './auth.js'
+import NoAccess from './views/NoAccess.vue'
 import AuthRetry from './views/AuthRetry.vue'
 import Login from './views/Login.vue'
 import Shell from './views/Shell.vue'
@@ -23,6 +24,7 @@ import Maintenance from './views/Maintenance.vue'
 const router = createRouter({
   history: createWebHistory(),
   routes: [
+    { path: '/no-access', component: NoAccess, meta: { public: true } },
     { path: '/login', component: Login, meta: { public: true } },
     { path: '/auth-retry', component: AuthRetry, meta: { public: true } },
     {
@@ -43,7 +45,11 @@ const router = createRouter({
         { path: 'maintenance', component: Maintenance },
         { path: 'reload', component: Reload },
         { path: 'logs', component: Logs },
-        { path: 'users', component: Users, meta: { admin: true } },
+        { path: 'users', component: Users },
+        { path: 'player-ops', component: () => import('./views/PlayerOps.vue') },
+        { path: 'bag-ops', component: () => import('./views/BagOps.vue') },
+        { path: 'gift-codes', component: () => import('./views/GiftCodes.vue') },
+        { path: 'switches', component: () => import('./views/Switches.vue') },
       ],
     },
   ],
@@ -55,7 +61,7 @@ let navigation = 0
 router.beforeEach(async to => {
   const seq = ++navigation
   checking.value = true
-  if (to.path === '/auth-retry') return true
+  if (to.path === '/auth-retry' || to.path === '/no-access') return true
   const user = await fetchMe()
   if (seq !== navigation) return false
   return authDecision(to, user)

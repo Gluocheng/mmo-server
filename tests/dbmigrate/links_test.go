@@ -216,7 +216,7 @@ func (l *runtimeLab) lockTest(t *testing.T, kind string) {
 		j.checkImport(t, 4, "lock_busy", "schema_lock", false)
 		unlock()
 		must(t, wait())
-		checkMetadata(t, d, "up")
+		checkMetadata(t, d, latestVersion(d.role), "up")
 	} else {
 		m.check(t, 0, false, "up")
 	}

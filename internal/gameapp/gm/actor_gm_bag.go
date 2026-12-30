@@ -17,6 +17,7 @@ type actorGMBag struct {
 }
 
 func (p *actorGMBag) OnInit() {
+	p.registerBagOps()
 	p.Remote().Register("query", p.queryCluster)
 	p.Remote().Register("grant", p.grantCluster)
 	p.Remote().Register("deduct", p.deductCluster)

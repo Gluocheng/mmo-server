@@ -1,3 +1,4 @@
+import { validRole } from '../ops/access.js'
 import { formatUnix } from '../api.js'
 
 export const PAGE_SIZE = 20
@@ -52,6 +53,19 @@ export function mergeItems(rows, maxItems) {
   return Array.from(totals, ([itemId, count]) => ({ itemId, count })).sort((a, b) => a.itemId - b.itemId)
 }
 
+// 单发必须先核对角色，恢复必须先读取任务。全服发送单独授权，不能从空角色推断。
+export function canMail(context, op) {
+  const has = p => context?.permissions?.includes(p) === true
+  if (!has('gm.me') || !has('mail.context')) return false
+  switch (op) {
+    case 'send': return has('mail.send') && has('gm.player.read') && has('mail.read')
+    case 'send-all': return has('mail.send_all')
+    case 'resume': return has('mail.resume') && has('mail.read')
+    case 'read': return has('mail.read')
+    default: return false
+  }
+}
+
 // 发信范围由显式选项确定，角色输入为空绝不能扩大范围。
 export function sendBody(form, context, catalog) {
   const sender = form.sender.trim() || '系统'
@@ -64,7 +78,8 @@ export function sendBody(form, context, catalog) {
     days: positiveInt(form.days, 106751, '有效天数'),
     items,
   }
-  if (form.all) check(context.role === 'admin' && !form.playerId, '请重新核对全服权限和范围')
+  check(canMail(context, form.all ? 'send-all' : 'send'), '缺少发信或核对权限')
+  if (form.all) check(!form.playerId, '请重新核对全服权限和范围')
   else {
     check(isId(form.playerId), '请输入有效的角色 ID')
     body.playerId = form.playerId
@@ -136,7 +151,7 @@ export function shouldPoll(job) {
 // 校验完整具名身份和实际目标，不能用 health 或路由代替玩家库身份。
 export function mailContext(data) {
   const { userId, username, role, environment, remoteSubject, targetId, maxItems } = data
-  check(isId(userId) && ['operator', 'admin'].includes(role) &&
+  check(isId(userId) && validRole(role) &&
     [username, environment, remoteSubject].every(s => typeof s === 'string' && s.trim()) &&
     typeof targetId === 'string' && /^[a-f0-9]{64}$/.test(targetId) &&
     Number.isInteger(maxItems) && maxItems > 0, '无法确认具名账号或实际目标，操作已停止')

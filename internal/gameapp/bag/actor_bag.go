@@ -36,11 +36,12 @@ func offlineUnloadAfter() time.Duration {
 type actorBag struct {
 	pomelo.ActorBase
 
-	playerID     int64             // 当前服务的角色 id（懒加载时确定）
-	bags         map[int32]*memBag // bagType -> 内存背包
-	sheet        *equip.Sheet      // 穿着内存。与背包格子同属本 Actor，单线程读写
-	pending      *bagGrant         // 提交回执丢失时，先核对发奖凭证再操作背包
-	offlineTimer uint64            // 离线卸载倒计时定时器 id，0 表示无
+	playerID     int64                       // 当前服务的角色 id（懒加载时确定）
+	bags         map[int32]*memBag           // bagType -> 内存背包
+	sheet        *equip.Sheet                // 穿着内存。与背包格子同属本 Actor，单线程读写
+	pending      *bagGrant                   // 提交回执丢失时，先核对发奖凭证再操作背包
+	gmPending    *persistence.GMBagOperation // GM 提交结果不明时，冻结旧内存直至核对回执。
+	offlineTimer uint64                      // 离线卸载倒计时定时器 id，0 表示无
 }
 
 // OnInit 注册路由 list / add / remove / move / split / use，以及远程 offline / invalidate。
@@ -51,6 +52,7 @@ func (p *actorBag) OnInit() {
 	p.Local().Register("move", p.move)
 	p.Local().Register("split", p.split)
 	p.Local().Register("use", p.use)
+	p.registerGMBagOps()
 	p.Remote().Register("offline", p.offline)
 	p.Remote().Register("flush", p.flush)
 	p.Remote().Register("invalidate", p.invalidate)
@@ -136,8 +138,7 @@ func (p *actorBag) offline() {
 func (p *actorBag) scheduleUnload() {
 	p.offlineTimer = p.Timer().AddOnce(offlineUnloadAfter(), func() {
 		p.offlineTimer = 0
-		p.flushDirty()
-		if p.pending != nil {
+		if p.flushDirty() != nil {
 			p.scheduleUnload()
 			return
 		}
@@ -358,21 +359,30 @@ func (p *actorBag) ackFlush() {
 	}
 }
 
-// flushDirty 常规刷盘前先排除上一次发奖提交结果未知的情况。
-func (p *actorBag) flushDirty() {
-	if err := p.resolvePending(); err != nil || p.playerID < 1 {
-		return
+// flushDirty 先核对未决提交。刷盘失败时禁止继续 GM 写入或卸载，保留脏数据。
+func (p *actorBag) flushDirty() error {
+	if err := p.resolvePending(); err != nil {
+		return err
+	}
+	return p.flushResolved(context.Background())
+}
+
+// flushResolved 仅在核对完上一笔提交后调用，GM 刷盘沿用本次 Actor 调用时限。
+func (p *actorBag) flushResolved(ctx context.Context) error {
+	if p.playerID < 1 {
+		return nil
 	}
 	diffs := bagDiffs(p.bags)
 	rows, equipDirty := p.peekEquipDirty()
 	if len(diffs) == 0 && !equipDirty {
-		return
+		return nil
 	}
-	if err := persistence.FlushPlayer(context.Background(), p.playerID, diffs, rows, equipDirty); err != nil {
+	if err := persistence.FlushPlayer(ctx, p.playerID, diffs, rows, equipDirty); err != nil {
 		clog.Warnf("bag flush fail player_id=%d err=%v", p.playerID, err)
-		return
+		return err
 	}
 	p.ackFlush()
+	return nil
 }
 
 // list 返回指定背包内容；bag_type 必填。

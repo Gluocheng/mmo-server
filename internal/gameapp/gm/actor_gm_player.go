@@ -6,7 +6,6 @@ import (
 	clog "github.com/cherry-game/cherry/logger"
 	"github.com/cherry-game/cherry/net/parser/pomelo"
 	"github.com/example/mmo-server/internal/code"
-	"github.com/example/mmo-server/internal/gameapp/world"
 	"github.com/example/mmo-server/internal/persistence"
 	"github.com/example/mmo-server/internal/protocol"
 )
@@ -21,6 +20,8 @@ type actorGMPlayer struct {
 func (p *actorGMPlayer) OnInit() {
 	p.Remote().Register("query", p.queryCluster)
 	p.Remote().Register("kick", p.kickCluster)
+	p.Remote().Register("rename", p.renameCluster)
+	p.Remote().Register("restore", p.restoreCluster)
 }
 
 // queryCluster 按 playerId / name / uid 三选一查角色（含软删）。
@@ -90,9 +91,12 @@ func (p *actorGMPlayer) kickCluster(req *protocol.GmKickRequest) (*protocol.GmKi
 		}
 		uid = rec.Uid
 	}
-	_, inRoom := world.AgentPath(uid)
-	kickUIDOnGates(p, uid)
-	rsp := &protocol.GmKickResponse{Uid: uid, Kicked: inRoom}
+	kicked, err := kickUIDOnGates(p, uid)
+	if err != nil {
+		persistence.WriteGMOpLog(operator, persistence.GMActionKick, uid, playerID, "", code.GmSessionUnavailable)
+		return nil, code.GmSessionUnavailable
+	}
+	rsp := &protocol.GmKickResponse{Uid: uid, Kicked: kicked}
 	persistence.WriteGMOpLog(operator, persistence.GMActionKick, uid, playerID, "", code.OK)
 	return rsp, code.OK
 }

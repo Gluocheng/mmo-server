@@ -26,7 +26,7 @@ func requiredCases(scenario string) []string {
  DB-08A/tamperedHistory DB-08A/missingTable DB-08A/interruptFirstDDL DB-08A/interruptClean
  `)
 	if scenario == "accept" {
-		cases = append(cases, "DB-08A/competition", "DB-01/partialRevokes/verify", "DB-01/partialRevokes/baseline",
+		cases = append(cases, "DB-08A/competition", "DB-08A/interruptGMHistory", "DB-01/partialRevokes/verify", "DB-01/partialRevokes/baseline",
 			"DB-01/autocommit/player", "DB-01/autocommit/config", "DB-02/autocommit/player", "DB-02/autocommit/config")
 	}
 	if scenario == "runtime" {

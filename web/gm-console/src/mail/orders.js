@@ -1,5 +1,5 @@
 import { shallowRef, ref } from 'vue'
-import { check, CONFIRM_ALL, sameScope } from './model.js'
+import { canMail, check, CONFIRM_ALL, sameScope } from './model.js'
 import { fetchContext, fetchJob, newOrder, needsReview, postOrder } from './service.js'
 import { clearOrder, loadOrder, MAX_AGE, storeOrder } from './session.js'
 
@@ -50,7 +50,7 @@ export function useOrders(context, invalidate, showJob) {
   // 前后两次核对只能验证同一绑定，不能用最新结果替换旧预览。
   async function recheck(binding) {
     const n = generation
-    const actual = await fetchContext()
+    const actual = await fetchContext(binding)
     check(n === generation && context.value === binding, '预览已失效')
     if (!sameScope(binding, actual) || actual.maxItems !== binding.maxItems) {
       invalidate(actual)
@@ -70,7 +70,8 @@ export function useOrders(context, invalidate, showJob) {
     receipt.value = null
     try {
       const order = retry ? pending.value : newOrder(context.value, draft)
-      await recheck(context.value)
+      const verified = await recheck(context.value)
+      check(canMail(verified, order.op), '权限已变化，请先核对原单')
       check(!retry || order.deadline > Date.now(), '原单已过期，请人工核对')
       retrying.value = retry
       preview.value = order
@@ -94,6 +95,7 @@ export function useOrders(context, invalidate, showJob) {
     error.value = ''
     try {
       const actual = await recheck(context.value)
+      check(canMail(actual, order.op), '权限已变化，已取消提交')
       if (resume) {
         const live = await fetchJob(order.body.jobId, actual)
         // 重试仅重放旧凭证，原版本绝不自动改成新一轮暂停版本。
@@ -120,7 +122,7 @@ export function useOrders(context, invalidate, showJob) {
         op: order.op, requestId: order.body.requestId, mailId: result.mailId,
         playerMailId: result.playerMailId, playerId: order.body.playerId, jobId: result.jobId,
       }
-      if (order.op === 'send-all') showJob(result.jobId)
+      if (order.op === 'send-all' && canMail(actual, 'read')) showJob(result.jobId)
     } catch (e) {
       if (n !== generation) return
       if (attempted && !needsReview(retry, e)) {

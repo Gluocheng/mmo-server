@@ -18,48 +18,24 @@
 
 <script setup>
 import { ref } from 'vue'
-import { useDialog } from 'naive-ui'
-import { apiPost } from '../api.js'
+import { useConfirmedWrite } from '../ops/confirmWrite.js'
+import { intField } from '../ops/writeModel.js'
 
-const dialog = useDialog()
+const { busy, error, ok, confirmWrite } = useConfirmedWrite()
 const sceneId = ref('')
 const text = ref('')
-const busy = ref(false)
-const error = ref('')
-const ok = ref('')
 
+// 空值才按全服处理，非法数字不能降级成全服公告。
 function submit() {
-  error.value = ''
-  ok.value = ''
-  const bodyText = text.value.trim()
-  if (!bodyText) {
-    error.value = '公告内容不能为空'
-    return
-  }
-  const sid = sceneId.value.trim() === '' ? 0 : Number(sceneId.value)
-  const scope = sid ? `场景 ${sid}` : '全服'
-  dialog.warning({
-    title: '确认发送公告',
-    content: `向${scope}发送：${bodyText}`,
-    positiveText: '确认',
-    negativeText: '取消',
-    onPositiveClick: () => doSend(sid, bodyText),
-  })
-}
-
-async function doSend(sid, bodyText) {
-  busy.value = true
+  const content = text.value.trim()
+  if (!content) { error.value = '公告内容不能为空'; return }
   try {
-    const data = await apiPost('/gm/notice', { sceneId: sid, text: bodyText })
-    if (data.code && data.code !== 0) {
-      error.value = data.message || `业务码 ${data.code}`
-      return
-    }
-    ok.value = `已发送，推送给 ${data.pushed ?? 0} 名在线玩家`
-  } catch (e) {
-    error.value = e.message || '请求失败'
-  } finally {
-    busy.value = false
-  }
+    const id = intField(sceneId.value.trim() || '0', '场景编号', 0)
+    confirmWrite({
+      title: '发送公告', detail: `范围 ${id ? '场景 ' + id : '全服'}\n${content}`,
+      permission: 'gm.world.notice', path: '/gm/notice', body: { sceneId: id, text: content },
+      success: data => { ok.value = `已发送，推送给 ${data.pushed ?? 0} 名在线玩家` },
+    })
+  } catch (e) { error.value = e.message }
 }
 </script>

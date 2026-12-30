@@ -105,7 +105,7 @@ func defects(t *testing.T, s *sandbox, cli string) {
 	for _, c := range cases {
 		t.Run(c.id, func(t *testing.T) {
 			d := s.newDB(t, "player")
-			d.reference(t)
+			d.applyVersion(t, 1)
 			oldPlayer(t, d.DB)
 			valid := snapshotOf(t, d, false, false)
 			if c.q == "" {

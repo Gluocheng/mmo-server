@@ -1,6 +1,6 @@
 <template>
   <n-result status="warning" title="暂时无法核实登录身份"
-    description="请检查网络或稍后重试。未确认的邮件请求不会自动重发。" style="padding: 15vh 20px">
+    description="请稍后重试。未决操作不会自动重发，请勿刷新或关闭标签页，以免丢失原操作号。" style="padding: 15vh 20px">
     <template #footer>
       <n-button type="primary" :loading="busy" @click="retry">重试</n-button>
     </template>
@@ -10,7 +10,7 @@
 <script setup>
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { localDestination } from '../auth.js'
+import { authDecision, fetchMe, localDestination } from '../auth.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -21,7 +21,13 @@ async function retry() {
   if (busy.value) return
   busy.value = true
   try {
-    await router.replace(localDestination(route.query.redirect))
+    if (route.path === '/auth-retry') {
+      await router.replace(localDestination(route.query.redirect))
+      return
+    }
+    // 写入前的身份复查也可能失败，此时地址没有变化，直接复核身份，保留本标签内存。
+    const decision = authDecision(route, await fetchMe())
+    if (decision !== true) await router.replace(decision)
   } finally {
     busy.value = false
   }

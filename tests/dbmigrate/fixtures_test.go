@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"flag"
@@ -27,24 +26,71 @@ const baseDir = "../../migrations"
 
 type snapshot map[string]string
 type manifest struct {
+	Role       string
+	Version    int
+	File       string `json:"-"`
+	MySQL      string
+	Collation  string
 	Tables     map[string]string
 	SQLHash    string `json:"sql_sha256"`
 	SchemaHash string `json:"schema_sha256"`
 }
 
-// readManifest 读取冻结版本，独立检查 SQL 文件内容，不能让开发模型自己成为唯一真值。
+// latestVersion 显式声明各库当前目标。历史登记和 V1 中断样本始终读取 000001。
+func latestVersion(role string) int {
+	return map[string]int{"player": 2, "config": 1}[role]
+}
+
+// readManifest 保留 V1 中断样本的原始 SQL 及其校验。
 func readManifest(t *testing.T, role string) (manifest, string) {
 	t.Helper()
+	return readVersion(t, role, 1)
+}
+
+// readVersion 独立核对各版本号、表数、SQL 原始字节和 Go JSON 编码的结构摘要。
+func readVersion(t *testing.T, role string, version int) (manifest, string) {
+	t.Helper()
 	var m manifest
-	data, err := os.ReadFile(filepath.Join(baseDir, "manifest", role, "000001.json"))
+	key := fmt.Sprintf("%s/%06d", role, version)
+	want := map[string]int{"player/000001": 19, "player/000002": 28, "config/000001": 14}[key]
+	data, err := os.ReadFile(filepath.Join(baseDir, "manifest", key+".json"))
 	must(t, err)
 	must(t, json.Unmarshal(data, &m))
-	raw, err := os.ReadFile(filepath.Join(baseDir, role, "000001_baseline.up.sql"))
+	tables, err := json.Marshal(m.Tables)
 	must(t, err)
-	if fmt.Sprintf("%x", sha256.Sum256(raw)) != m.SQLHash {
-		t.Fatal("脚本摘要不符", role)
+	if want == 0 || len(m.Tables) != want || m.MySQL != "8.0.46" || m.Collation != collation ||
+		m.Role != role || m.Version != version || sumBytes(tables) != m.SchemaHash {
+		t.Fatal("清单版本、表数或结构摘要不符", key)
+	}
+	paths, err := filepath.Glob(filepath.Join(baseDir, key+"_*.up.sql"))
+	must(t, err)
+	if len(paths) != 1 || version == 1 && filepath.Base(paths[0]) != "000001_baseline.up.sql" {
+		t.Fatal("迁移文件缺失、重复或基线文件名改变", key)
+	}
+	m.File = filepath.Base(paths[0])
+	raw, err := os.ReadFile(paths[0])
+	must(t, err)
+	if sumBytes(raw) != m.SQLHash {
+		t.Fatal("脚本摘要不符", key)
 	}
 	return m, string(raw)
+}
+
+// applyVersion 仅供原始 SQL 对照及构造历史样本。整版共用一个连接以保留种子事务。
+func (d *database) applyVersion(t *testing.T, version int) {
+	t.Helper()
+	_, raw := readVersion(t, d.role, version)
+	db := d.connect(t, d.user, d.pass, d.name)
+	defer db.Close()
+	conn, err := db.Conn(t.Context())
+	must(t, err)
+	defer conn.Close()
+	for _, q := range strings.Split(strings.TrimSpace(raw), ";\n") {
+		if q = strings.TrimSpace(q); q != "" {
+			_, err = conn.ExecContext(t.Context(), q)
+			must(t, err)
+		}
+	}
 }
 
 // reference 通过本轮独立库账号执行真实开发迁移，始终不拿生产 SQL 库建模。
@@ -129,8 +175,13 @@ func snapshotOf(t *testing.T, d *database, modelsOnly, initial bool) snapshot {
 		q := "SELECT * FROM `" + name + "`"
 		if initial {
 			ddl = canonical(ddl)
-			if name == "id_sequences" {
+			switch name {
+			case "id_sequences":
 				q = "SELECT name,next_value FROM id_sequences"
+			case "gm_roles":
+				q = "SELECT id,code,name,is_builtin,created_at IS NOT NULL,updated_at IS NOT NULL,updated_by FROM gm_roles"
+			case "gm_role_permissions":
+				q = "SELECT role_code,perm,created_at IS NOT NULL FROM gm_role_permissions"
 			}
 		}
 		result[name] = ddl + "\n" + strings.Join(rowsOf(t, d.DB, q), "\n")
@@ -165,24 +216,22 @@ func count(t *testing.T, db *sql.DB, q string, n int) {
 	}
 }
 
-// checkInitial 要求模型、正式 SQL 与清单三方相符。fixtures 模式只直接应用已核验的固定 V1 脚本。
+// checkInitial 要求模型、正式 SQL 与最新清单三方相符。fixtures 逐版执行已核验的脚本。
 func checkInitial(t *testing.T, ref, d *database, cli string) {
 	t.Helper()
-	m, raw := readManifest(t, d.role)
-	want := map[string]int{"player": 19, "config": 14}[d.role]
-	if len(m.Tables) != want || len(tableNames(t, ref.DB)) != want {
-		t.Fatal("开发模型或清单表数异常")
-	}
+	m, _ := readVersion(t, d.role, latestVersion(d.role))
 	if cli == "" {
-		conn := d.connect(t, d.user, d.pass, d.name)
-		defer conn.Close()
-		for _, q := range strings.Split(strings.TrimSpace(raw), ";\n") {
-			if q = strings.TrimSpace(q); q != "" {
-				execSQL(t, conn, q)
-			}
+		for v := 1; v <= m.Version; v++ {
+			d.applyVersion(t, v)
 		}
 	} else {
 		checkNew(t, d, cli)
+	}
+	if d.role == "player" {
+		checkGMSeeds(t, d)
+	}
+	if got := len(tableNames(t, ref.DB)); got != len(m.Tables) {
+		t.Fatalf("开发模型 %d 表，清单要求 %d 表", got, len(m.Tables))
 	}
 	a, b := snapshotOf(t, ref, true, true), snapshotOf(t, d, true, true)
 	compare(t, a, b)
@@ -196,7 +245,7 @@ func checkInitial(t *testing.T, ref, d *database, cli string) {
 	} else {
 		count(t, d.DB, "SELECT COUNT(*) FROM cfg_version", 0)
 	}
-	t.Logf("%s 开发库、SQL 库与清单对照 %d 表", d.role, want)
+	t.Logf("%s 开发库、SQL 库与清单对照 %d 表", d.role, len(m.Tables))
 }
 
 // TestIsolatedMySQL 普通单测无参数直接跳过。显式作业缺少桥接、Docker、CLI 或样本一律失败。

@@ -1,5 +1,7 @@
 import { apiFetch } from '../api.js'
-import { check, isId, mailContext, PAGE_SIZE, readJob, readPage, sameScope } from './model.js'
+import { currentUser, fetchMe } from '../auth.js'
+import { sameIdentity } from '../ops/access.js'
+import { canMail, check, isId, mailContext, PAGE_SIZE, readJob, readPage, sameScope } from './model.js'
 import { validOrder } from './session.js'
 
 const errors = {
@@ -35,8 +37,13 @@ async function request(path, options = {}) {
 }
 
 // 始终通过实际业务链路确认具名账号和库。
-export async function fetchContext() {
-  return mailContext(await request('/gm/mail/context'))
+export async function fetchContext(binding = null) {
+  // 提交或恢复可见时刷新权限。目标上下文不提供权限，不能采信缓存或上下文字段授权。
+  const me = binding ? await fetchMe(binding) : currentUser()
+  check(me?.permissions?.includes('mail.context'), '无法核实邮件访问权限，请刷新页面')
+  const context = mailContext(await request('/gm/mail/context'))
+  check(me === currentUser() && sameIdentity(me, context), '账号或权限已变更，请刷新页面')
+  return { ...context, permissions: me.permissions }
 }
 
 // 发信前要求返回唯一有效角色和实际目标，不接受缺失目标的普通查角结果。
@@ -79,7 +86,8 @@ function uuid() {
 
 // 预览与可编辑表单分离，避免确认时读取已被修改的数据。
 export function newOrder(context, draft) {
-  const order = JSON.parse(JSON.stringify({ ...draft, context, created: Date.now() }))
+  check(canMail(context, draft.op), '缺少邮件操作权限')
+  const order = JSON.parse(JSON.stringify({ ...draft, context: mailContext(context), created: Date.now() }))
   order.body.requestId = context.targetId + ':' + uuid()
   check(validOrder(order), '无操作权限或请求参数不完整')
   return order
@@ -87,7 +95,7 @@ export function newOrder(context, draft) {
 
 // 所有写请求都只使用冻结时的绑定和参数。恢复成功回执代表当时的进度。
 export async function postOrder(order, context) {
-  check(validOrder(order) && sameScope(order.context, context), '账号或目标变更，请重新核对')
+  check(validOrder(order) && canMail(context, order.op) && sameScope(order.context, context), '账号或目标变更，请重新核对')
   const { userId, remoteSubject, targetId } = order.context
   const { op, body } = order
   const result = await request('/gm/mail/' + op, {

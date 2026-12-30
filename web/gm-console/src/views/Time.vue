@@ -2,16 +2,16 @@
   <n-card title="游戏时间">
     <p>偏置为绝对值秒数（≥0）。写入 Redis 后热更新 game 与 login。</p>
     <n-space vertical>
-      <n-button :loading="busy" @click="load">刷新当前时间</n-button>
-      <n-descriptions v-if="info" bordered :column="1" size="small">
+      <n-button v-if="can('gm.time.read')" :loading="reading" :disabled="busy" @click="load">刷新当前时间</n-button>
+      <n-descriptions v-if="can('gm.time.read') && info" bordered :column="1" size="small">
         <n-descriptions-item label="偏置秒">{{ info.biasSeconds }}</n-descriptions-item>
         <n-descriptions-item label="游戏时刻">{{ formatUnix(info.unixNow) }}</n-descriptions-item>
         <n-descriptions-item label="真实时刻">{{ formatUnix(info.realUnixNow) }}</n-descriptions-item>
       </n-descriptions>
-      <n-input v-model:value="addSeconds" placeholder="快进秒数，如 3600" />
-      <n-space>
-        <n-button type="primary" :loading="busy" @click="fastForward">快进</n-button>
-        <n-button :loading="busy" @click="resetBias">偏置归零</n-button>
+      <n-input v-if="can('gm.time.write')" v-model:value="addSeconds" :placeholder="can('gm.time.read') ? '快进秒数，如 3600' : '设置绝对偏置秒数'" />
+      <n-space v-if="can('gm.time.write')">
+        <n-button type="primary" :loading="busy" @click="fastForward" :disabled="reading || (can('gm.time.read') && !info)">{{ can('gm.time.read') ? '快进' : '设置偏置' }}</n-button>
+        <n-button :loading="busy" @click="setBias(0)" :disabled="reading">偏置归零</n-button>
       </n-space>
       <n-alert v-if="error" type="error">{{ error }}</n-alert>
       <n-alert v-if="ok" type="success">{{ ok }}</n-alert>
@@ -20,79 +20,52 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
-import { useDialog } from 'naive-ui'
-import { apiGet, apiPost, formatUnix } from '../api.js'
+import { ref, onMounted } from 'vue'
+import { can } from '../auth.js'
+import { useConfirmedWrite } from '../ops/confirmWrite.js'
+import { apiGet, formatUnix } from '../api.js'
+import { intField } from '../ops/writeModel.js'
 
-const dialog = useDialog()
-const busy = ref(false)
-const error = ref('')
-const ok = ref('')
+const { busy, error, ok, confirmWrite } = useConfirmedWrite()
 const info = ref(null)
-const addSeconds = ref('3600')
+const reading = ref(false)
 
+// 查询和写入独立授权，只有写权限时不自动查询。
 async function load() {
-  error.value = ''
-  ok.value = ''
-  busy.value = true
+  if (!can('gm.time.read') || reading.value || busy.value) return
+  reading.value = true
+  error.value = ok.value = ''
+  info.value = null
   try {
     const data = await apiGet('/gm/time')
-    if (data.code && data.code !== 0) {
-      error.value = data.message || `业务码 ${data.code}`
-      return
-    }
+    if (data._http !== 200 || data.code !== 0) throw new Error()
     info.value = data
-  } catch (e) {
-    error.value = e.message || '请求失败'
-  } finally {
-    busy.value = false
-  }
+  } catch { error.value = '当前状态读取失败，请刷新重试' }
+  finally { reading.value = false }
 }
-
-function fastForward() {
-  const n = Number(addSeconds.value)
-  if (!n || n < 0) {
-    error.value = '请填写大于 0 的快进秒数'
-    return
-  }
-  const current = info.value && info.value.biasSeconds ? Number(info.value.biasSeconds) : 0
-  const next = current + n
-  dialog.warning({
-    title: '确认快进',
-    content: `将偏置设为 ${next} 秒（当前 ${current} + ${n}）？`,
-    positiveText: '确认',
-    negativeText: '取消',
-    onPositiveClick: () => setBias(next),
-  })
-}
-
-function resetBias() {
-  dialog.warning({
-    title: '确认归零',
-    content: '将游戏时间偏置设为 0？',
-    positiveText: '确认',
-    negativeText: '取消',
-    onPositiveClick: () => setBias(0),
-  })
-}
-
-async function setBias(sec) {
-  error.value = ''
-  busy.value = true
-  try {
-    const data = await apiPost('/gm/time', { biasSeconds: sec })
-    if (data.code && data.code !== 0) {
-      error.value = data.message || `业务码 ${data.code}`
-      return
-    }
-    info.value = data
-    ok.value = '时间偏置已更新'
-  } catch (e) {
-    error.value = e.message || '请求失败'
-  } finally {
-    busy.value = false
-  }
-}
-
 onMounted(load)
+
+const addSeconds = ref('3600')
+
+// 无读取权限时明确设置绝对值，禁止把未知的当前偏置当成零。
+function fastForward() {
+  try {
+    const delta = intField(addSeconds.value, '秒数', 1, Number.MAX_SAFE_INTEGER)
+    const base = can('gm.time.read') ? Number(info.value?.biasSeconds) : 0
+    if (!Number.isSafeInteger(base) || !Number.isSafeInteger(base + delta)) throw new Error('偏置无效，请刷新重试')
+    setBias(base + delta)
+  } catch (e) { error.value = e.message }
+}
+
+// 目标偏置在确认前确定，重置和快进共用同一写入入口。
+function setBias(sec) {
+  confirmWrite({
+    title: sec ? '调整时间' : '归零', detail: `将登录服和游戏服时间偏置设为 ${sec} 秒。`,
+    permission: 'gm.time.write', path: '/gm/time', body: { biasSeconds: sec },
+    success: data => {
+      info.value = data
+      ok.value = '偏置已保存' + (data.gameUpdated && data.loginUpdated ? '，节点已更新' : '，请核对节点同步状态')
+    },
+  })
+}
 </script>

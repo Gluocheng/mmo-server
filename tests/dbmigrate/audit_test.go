@@ -191,6 +191,25 @@ func (s *sandbox) enableAudit(t *testing.T) {
 	count(t, d.DB, "SELECT COUNT(*) FROM audit_example", 0)
 }
 
+// TestPlayerBindingReadAudit 开发库首次绑定只认可已核准的三列查询，不能按前缀或去注释匹配。
+func TestPlayerBindingReadAudit(t *testing.T) {
+	const query = "SELECT @@server_uuid,DATABASE(),@@session.autocommit"
+	if classify("Query", query, "db") != read {
+		t.Error("玩家库绑定查询未计入已核准读取")
+	}
+	for _, other := range []string{
+		strings.Replace(query, "@@session.autocommit", "@@global.autocommit", 1),
+		query + ",@@version",
+		query + "; SELECT 1",
+		query + " /* binding */",
+		"/* " + query + " */ SELECT 1",
+	} {
+		if classify("Query", other, "db") != denied {
+			t.Errorf("误放行未核准的绑定查询 %s", other)
+		}
+	}
+}
+
 // TestSQLAudit 不依赖数据库的拒绝样本，覆盖未知语句、伪装写入和仅有连接的日志。
 func TestSQLAudit(t *testing.T) {
 	const basic = "SELECT COUNT(*) FROM audit_example"
